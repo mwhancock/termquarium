@@ -170,6 +170,26 @@ impl DeathCause {
     }
 }
 
+/// How fast a creature's body runs, relative to live play. Catching up on
+/// time the app spent closed uses a gentler pace than [`Pace::LIVE`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pace {
+    /// Scales hunger gain.
+    pub metabolism: f32,
+    /// Scales health lost to stress.
+    pub stress: f32,
+    /// Hunger gain stops here; hunger already above it stays where it is.
+    pub hunger_cap: f32,
+}
+
+impl Pace {
+    pub const LIVE: Self = Self {
+        metabolism: 1.0,
+        stress: 1.0,
+        hunger_cap: 100.0,
+    };
+}
+
 /// Environment snapshot passed to [`Fish::step`] each simulation tick.
 #[derive(Debug, Clone, Copy)]
 pub struct StepContext<'a> {
@@ -349,7 +369,7 @@ impl Fish {
         }
 
         self.grow_older(1, ctx.tick_rate, species);
-        self.metabolise(total_dt, ctx, species, 1.0, 1.0);
+        self.metabolise(total_dt, ctx, species, Pace::LIVE);
         self.update_sickness(total_dt, ctx, species, rng);
         self.count_down(total_dt);
 
@@ -384,19 +404,20 @@ impl Fish {
     }
 
     /// Hunger, starvation and stress damage (or recovery) over `dt` sim
-    /// seconds. `metabolism` scales hunger gain and `stress` scales stress
-    /// damage; both are `1.0` in live play.
+    /// seconds, at `pace`.
     pub(super) fn metabolise(
         &mut self,
         dt: f32,
         ctx: &StepContext<'_>,
         species: &FishSpeciesDef,
-        metabolism: f32,
-        stress: f32,
+        pace: Pace,
     ) {
         let hours = dt / 3600.0;
-        let hunger_gain = species.stats.hunger_per_hour * ctx.config.hunger_decay * hours * metabolism;
-        self.hunger = (self.hunger + hunger_gain).clamp(0.0, 100.0);
+        let hunger_gain =
+            species.stats.hunger_per_hour * ctx.config.hunger_decay * hours * pace.metabolism;
+        self.hunger = (self.hunger + hunger_gain)
+            .min(pace.hunger_cap.max(self.hunger))
+            .clamp(0.0, 100.0);
 
         if self.hunger >= 100.0 {
             self.starving_secs += dt;
@@ -407,7 +428,7 @@ impl Fish {
         let stressed = ctx.water_quality < species.stats.min_water_quality || self.hunger >= 95.0;
         if stressed {
             let health_loss =
-                2.0 * (1.0 - species.stats.sickness_resistance * 0.5) * hours * stress;
+                2.0 * (1.0 - species.stats.sickness_resistance * 0.5) * hours * pace.stress;
             self.health = (self.health - health_loss).clamp(0.0, 100.0);
         } else if self.health > 0.0
             && self.health < 100.0
