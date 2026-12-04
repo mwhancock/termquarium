@@ -269,7 +269,9 @@ pub fn save(world: &World, path: &Path, saved_at: u64) -> io::Result<()> {
     let written = (|| {
         let mut out = BufWriter::new(File::create(&tmp)?);
         serde_json::to_writer(&mut out, &SaveFile::of(world, saved_at))?;
-        out.into_inner().map_err(|err| err.into_error())?.sync_all()?;
+        out.into_inner()
+            .map_err(|err| err.into_error())?
+            .sync_all()?;
         fs::rename(&tmp, path)
     })();
     if written.is_err() {
@@ -475,14 +477,18 @@ impl AwayLog {
             .iter()
             .filter(|f| f.is_alive())
             .map(|f| (CreatureRef::Fish(f.id), f.life_stage, f.seed, &f.species_id));
-        let invertebrates = world.invertebrates.iter().filter(|i| i.is_alive()).map(|i| {
-            (
-                CreatureRef::Invertebrate(i.id),
-                i.life_stage,
-                i.seed,
-                &i.species_id,
-            )
-        });
+        let invertebrates = world
+            .invertebrates
+            .iter()
+            .filter(|i| i.is_alive())
+            .map(|i| {
+                (
+                    CreatureRef::Invertebrate(i.id),
+                    i.life_stage,
+                    i.seed,
+                    &i.species_id,
+                )
+            });
         for (who, stage, seed, species_id) in fish.chain(invertebrates) {
             if self.stages.get(&who).is_some_and(|&before| stage > before) {
                 milestones.push(format!(
@@ -681,7 +687,7 @@ impl World {
         ready.sort_by(|&a, &b| self.fish[a].species_id.cmp(&self.fish[b].species_id));
         let pairs: Vec<(usize, usize)> = ready
             .chunk_by(|&a, &b| self.fish[a].species_id == self.fish[b].species_id)
-            .flat_map(|group| group.chunks_exact(2).map(|pair| (pair[0], pair[1])))
+            .flat_map(|group| group.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b)))
             .collect();
         for (i, j) in pairs {
             let Some(def) = self.registry.species.get(&self.fish[i].species_id) else {
@@ -962,7 +968,9 @@ fn forage_away(
         InvertebrateKind::Shrimp => {
             let meals = def.cleaning.waste_per_hour * SCAVENGE_PER_RATING * pace * hours;
             for _ in 0..random_round(meals, rng) {
-                let flake = def.diet.contains(&Food::Flakes)
+                let flake = def
+                    .diet
+                    .contains(&Food::Flakes)
                     .then(|| food.iter().position(|f| f.settled_secs.is_some()))
                     .flatten();
                 if let Some(idx) = flake {
@@ -970,7 +978,9 @@ fn forage_away(
                     inv.hunger = (inv.hunger - invertebrates::FLAKE_NUTRITION).max(0.0);
                     continue;
                 }
-                let particle = def.diet.contains(&Food::Waste)
+                let particle = def
+                    .diet
+                    .contains(&Food::Waste)
                     .then(|| waste.iter().position(|w| w.settled_secs.is_some()))
                     .flatten();
                 let Some(idx) = particle else {
@@ -1035,10 +1045,8 @@ mod tests {
 
     /// A fresh scratch path for one test's save file.
     fn scratch_path(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "termquarium-storage-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("termquarium-storage-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir.join(SAVE_FILE_NAME)
     }
@@ -1169,7 +1177,10 @@ mod tests {
             }
             assert_eq!(report.simulated, 12 * HOUR);
             assert!(!report.capped());
-            assert!(report.water_after < report.water_before, "the water got dirtier");
+            assert!(
+                report.water_after < report.water_before,
+                "the water got dirtier"
+            );
             assert!(report.water_after >= AWAY_WATER_FLOOR - 1e-3);
             assert!(report.tank_points_earned > 0.0);
             assert!(
@@ -1231,9 +1242,17 @@ mod tests {
         let report = world.catch_up(24 * HOUR);
 
         let growth_after: f32 = world.plants.iter().map(|p| p.growth).sum();
-        let hunger_after: f32 = world.fish.iter().filter(|f| f.is_alive()).map(|f| f.hunger).sum();
+        let hunger_after: f32 = world
+            .fish
+            .iter()
+            .filter(|f| f.is_alive())
+            .map(|f| f.hunger)
+            .sum();
         assert!(growth_after > growth_before, "plants grow while away");
-        assert!(hunger_after > hunger_before * 0.5, "fish get hungry while away");
+        assert!(
+            hunger_after > hunger_before * 0.5,
+            "fish get hungry while away"
+        );
         assert!(report.algae_after > 0, "algae appears while away");
         assert!(world.water_quality < 100.0);
     }
@@ -1337,7 +1356,10 @@ mod tests {
         let ages: Vec<u64> = world.fish.iter().map(|f| f.age_ticks).collect();
         world.catch_up(5 * HOUR);
         assert_sane(&world);
-        assert_eq!(ages, world.fish.iter().map(|f| f.age_ticks).collect::<Vec<_>>());
+        assert_eq!(
+            ages,
+            world.fish.iter().map(|f| f.age_ticks).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1365,7 +1387,10 @@ mod tests {
             height: 3.0,
         });
         save(&world, &path, 1_700_000_000).unwrap();
-        assert!(!path.with_extension("json.tmp").exists(), "temp file cleaned up");
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "temp file cleaned up"
+        );
 
         let (loaded, saved_at) = load(
             &path,
@@ -1490,9 +1515,12 @@ mod tests {
             1,
         );
         fs::write(&path, text).unwrap();
-        let err = load(&path, SimulationConfig::default(), ContentRegistry::builtin())
-            .err()
-            .expect("refused");
+        let err = load(
+            &path,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+        )
+        .expect_err("refused");
         assert!(matches!(err, LoadError::TooNew(v) if v == SAVE_VERSION + 1));
         cleanup(&path);
     }
