@@ -115,6 +115,7 @@ fn sample_segmented_plant() -> PlantSpeciesDef {
             waste_absorption_per_hour: 0.3,
             algae_suppression: 0.2,
             edible: true,
+            ..Default::default()
         },
         spawn_weight: 2.0,
     }
@@ -173,6 +174,8 @@ fn sample_decoration() -> DecorationDef {
             bubbles_per_minute: 0.0,
             algae_buildup_per_hour: 0.4,
             water_quality_per_hour: -0.05,
+            ph_per_hour: -0.05,
+            stress_reduction: 0.25,
         },
     }
 }

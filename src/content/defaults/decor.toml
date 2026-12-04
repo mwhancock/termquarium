@@ -93,8 +93,8 @@ water_quality_per_hour = 0.5
 
 [[decor]]
 id = "rock"
-name = "Rock"
-description = "A smooth river stone. Algae loves it; so does java fern."
+name = "River Rock"
+description = "A smooth river stone. Corydoras love perching on it; java moss thrives nearby."
 
 [decor.sprite]
 frames = [['  __  ', ' /  \_', '/____\']]
@@ -111,6 +111,11 @@ x = 2
 y = 0
 
 [[decor.points]]
+name = "perch"
+x = 3
+y = 0
+
+[[decor.points]]
 name = "shelter"
 x = 3
 y = 2
@@ -118,3 +123,110 @@ y = 2
 [decor.stats]
 shelter_capacity = 1
 algae_buildup_per_hour = 0.5
+
+
+[[decor]]
+id = "flat_slate"
+name = "Flat Slate Stone"
+description = "Smooth layered slate. A favourite spawning surface for angelfish and perch for corydoras."
+
+[decor.sprite]
+frames = [
+  ['  _______  ', ' /=======\ ', '/_________\'],
+]
+anchor = { x = 5, y = 2 }
+color = "#7a828e"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "egg_surface"
+x = 5
+y = 0
+
+[[decor.points]]
+name = "perch"
+x = 5
+y = 0
+
+[[decor.points]]
+name = "plant"
+x = 2
+y = 0
+
+[decor.stats]
+algae_buildup_per_hour = 0.35
+
+
+[[decor]]
+id = "driftwood"
+name = "Driftwood Branch"
+description = "Angled bogwood reaching into midwater. Slowly leaches gentle tannins that soften pH."
+
+[decor.sprite]
+frames = [[
+  '      Y  / ',
+  '     / \/  ',
+  '   =/==/   ',
+  '  /===/    ',
+  '_/====\_   ',
+]]
+anchor = { x = 3, y = 4 }
+color = "#8b5a2b"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "plant"
+x = 6
+y = 0
+
+[[decor.points]]
+name = "shelter"
+x = 4
+y = 4
+
+[decor.stats]
+shelter_capacity = 2
+algae_buildup_per_hour = 0.3
+ph_per_hour = -0.05
+stress_reduction = 0.2
+
+
+[[decor]]
+id = "rock_cave"
+name = "Rock Cave"
+description = "A hollow stone shelter that calms shy fish and hides vulnerable fry."
+
+[decor.sprite]
+frames = [[
+  '  _____  ',
+  ' / ___ \ ',
+  '/ /   \ \',
+  '|_|   |_|',
+]]
+anchor = { x = 4, y = 3 }
+color = "#8a8f98"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "shelter"
+x = 4
+y = 3
+
+[[decor.points]]
+name = "plant"
+x = 4
+y = 0
+
+[decor.stats]
+shelter_capacity = 3
+algae_buildup_per_hour = 0.4
+stress_reduction = 0.5

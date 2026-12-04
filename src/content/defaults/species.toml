@@ -121,6 +121,7 @@ sickness_resistance = 0.5
 chance_per_hour = 0.005
 cooldown_hours = 120.0
 brood_size = { min = 1, max = 3 }
+needs_egg_surface = true
 
 
 [[species]]

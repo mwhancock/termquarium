@@ -7,12 +7,12 @@
 [[plant]]
 id = "vallisneria"
 name = "Vallisneria"
-description = "Long ribbon-like leaves that ripple in the current."
+description = "Fast-growing tall ribbon grass that reaches toward the surface for top and midwater cover."
 spawn_weight = 3.0
 
 [plant.art]
 style = "segmented"
-sway = ['(', ')']
+sway = ['(', '|', ')']
 color = "light_green"
 height = { min = 3, max = 22 }
 
@@ -87,6 +87,7 @@ spread_chance_per_hour = 0.02
 [plant.effects]
 waste_absorption_per_hour = 0.25
 algae_suppression = 0.12
+egg_surface = true
 
 
 [[plant]]
@@ -149,3 +150,92 @@ lifespan_hours = 300.0
 waste_absorption_per_hour = 0.4
 algae_suppression = 0.3
 edible = true
+
+
+[[plant]]
+id = "java_moss"
+name = "Java Moss"
+description = "Low spreading foreground carpet along substrate and rocks that shelters baby shrimp and fry."
+placement = "rooted"
+spawn_weight = 1.8
+
+[plant.art]
+style = "staged"
+
+[[plant.art.stages]]
+frames = [['~w~']]
+anchor = { x = 1, y = 0 }
+color = "green"
+
+[[plant.art.stages]]
+frames = [
+  ['~wmw~'],
+  ['m~w~m'],
+]
+frame_ticks = 22
+anchor = { x = 2, y = 0 }
+color = "green"
+
+[[plant.art.stages]]
+frames = [
+  ['~wmmw~', 'm~ww~m'],
+  ['m~ww~m', '~wmmw~'],
+]
+frame_ticks = 20
+anchor = { x = 2, y = 1 }
+color = "light_green"
+
+[plant.growth]
+growth_per_hour = 0.28
+spread_chance_per_hour = 0.05
+
+[plant.effects]
+waste_absorption_per_hour = 0.22
+algae_suppression = 0.18
+shelters_fry = true
+
+
+[[plant]]
+id = "hornwort"
+name = "Hornwort"
+description = "Floating stem cluster drifting near the upper water column, rapidly absorbing excess nitrates and ammonia."
+placement = "floating"
+spawn_weight = 1.2
+
+[plant.art]
+style = "staged"
+
+[[plant.art.stages]]
+frames = [
+  ['~*~'],
+  ['*+*'],
+]
+frame_ticks = 14
+anchor = { x = 1, y = 0 }
+color = "light_green"
+
+[[plant.art.stages]]
+frames = [
+  ['~*/*~', ' )|( '],
+  ['~*\*~', ' (|) '],
+]
+frame_ticks = 14
+anchor = { x = 2, y = 0 }
+color = "light_green"
+
+[[plant.art.stages]]
+frames = [
+  ['~*/*\*~', ' (|)|) ', '  )|(  '],
+  ['~*\*/*~', ' )(|(| ', '  (|)  '],
+]
+frame_ticks = 14
+anchor = { x = 3, y = 0 }
+color = "green"
+
+[plant.growth]
+growth_per_hour = 0.55
+spread_chance_per_hour = 0.05
+
+[plant.effects]
+waste_absorption_per_hour = 0.85
+algae_suppression = 0.35

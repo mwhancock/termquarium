@@ -432,6 +432,9 @@ pub struct BreedingDef {
     pub cooldown_hours: f32,
     /// Offspring per successful breeding.
     pub brood_size: Bounds<u16>,
+    /// Whether this species requires a flat stone or broad-leaf plant surface
+    /// to lay eggs on (e.g. Angelfish).
+    pub needs_egg_surface: bool,
 }
 
 impl Default for BreedingDef {
@@ -441,6 +444,7 @@ impl Default for BreedingDef {
             chance_per_hour: 0.02,
             cooldown_hours: 48.0,
             brood_size: Bounds::new(1, 3),
+            needs_egg_surface: false,
         }
     }
 }
@@ -540,6 +544,11 @@ pub struct PlantEffects {
     pub algae_suppression: f32,
     /// Whether fish with `plants` in their diet will graze on it.
     pub edible: bool,
+    /// Whether broad blades serve as egg-laying surfaces (e.g. Amazon Sword).
+    pub egg_surface: bool,
+    /// Whether this low carpet plant shelters fry and baby shrimp on its own
+    /// (e.g. Java Moss).
+    pub shelters_fry: bool,
 }
 
 // ── Decorations ─────────────────────────────────────────────────────────────
@@ -602,4 +611,8 @@ pub struct DecorStats {
     pub algae_buildup_per_hour: f32,
     /// Water-quality points added (or, if negative, removed) per hour.
     pub water_quality_per_hour: f32,
+    /// pH shift per hour (e.g. negative for tannin-leaching driftwood).
+    pub ph_per_hour: f32,
+    /// Fraction (0–1) of stress reduced for shy fish sheltering nearby.
+    pub stress_reduction: f32,
 }

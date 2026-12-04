@@ -298,6 +298,8 @@ impl Validate for DecorationDef {
         }
         c.non_negative("stats.algae_buildup_per_hour", s.algae_buildup_per_hour);
         c.finite("stats.water_quality_per_hour", s.water_quality_per_hour);
+        c.finite("stats.ph_per_hour", s.ph_per_hour);
+        c.fraction("stats.stress_reduction", s.stress_reduction);
         c.finish()
     }
 }
