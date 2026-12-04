@@ -758,3 +758,47 @@ fn readme_species_examples_load_cleanly() {
         }
     }
 }
+
+#[test]
+fn custom_content_guide_examples_load_cleanly() {
+    let guide = include_str!("../../docs/custom-content.md");
+    let blocks: Vec<&str> = guide
+        .split("```toml")
+        .skip(1)
+        .filter_map(|b| b.split("```").next())
+        .collect();
+    assert!(
+        blocks.len() >= 5,
+        "expected minimal + worked recipes in docs/custom-content.md"
+    );
+    let tmp = TempDir::new();
+    let (mut species_n, mut plants_n, mut decor_n) = (0usize, 0usize, 0usize);
+    for (idx, block) in blocks.iter().enumerate() {
+        let dir = if block.contains("[[species]]") {
+            species_n += 1;
+            "species"
+        } else if block.contains("[[plant]]") {
+            plants_n += 1;
+            "plants"
+        } else if block.contains("[[decor]]") {
+            decor_n += 1;
+            "decor"
+        } else {
+            panic!("unexpected TOML block #{idx} without [[species]], [[plant]], or [[decor]]:\n{block}");
+        };
+        tmp.write(&format!("{dir}/example_{idx}.toml"), block);
+    }
+    assert!(species_n >= 4 && plants_n >= 1 && decor_n >= 1);
+    let reg = ContentRegistry::load_from(&tmp.0);
+    assert!(
+        reg.issues().is_empty(),
+        "docs/custom-content.md examples produced issues: {:#?}",
+        reg.issues()
+    );
+    assert!(reg.species.get("platy").is_some());
+    assert!(reg.species.get("cardinal_tetra").is_some());
+    assert!(reg.species.get("betta").is_some());
+    assert!(reg.species.get("otocinclus").is_some());
+    assert!(reg.plants.get("anubias_barteri").is_some());
+    assert!(reg.decor.get("sunken_log").is_some());
+}
