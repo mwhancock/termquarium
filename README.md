@@ -1,220 +1,123 @@
 # termquarium
 
-> **⚠️ Built entirely by AI agents.** Every line of code, every built-in
-> species, plant and decoration, the tests, and this README were written by AI
-> coding agents. A human directed the work and reviewed the result, but no
-> source here was authored by hand. See [Built by AI agents](#built-by-ai-agents).
-
-A tiny, living aquarium that swims in your terminal. `termquarium` is a
-real-time ASCII fish tank — a Rust TUI built on [ratatui][ratatui] and
-[crossterm][crossterm] — where fish are born, grow up, get hungry, court, breed,
-fall sick, hunt each other, and die, all inside a fixed-timestep simulation
-that keeps running (a little more gently) while you're away.
+A small, living aquarium for your terminal. `termquarium` is a real-time ASCII
+fish tank written in Rust with [ratatui][ratatui] and [crossterm][crossterm].
+Fish grow, get hungry, school, court, breed, fall sick, hunt and die, and the
+tank carries on (more gently) while you're away.
 
 ```
- ┌─ tank ────────────────────────────────────────────┐
- │       ><=o>          }<o>      |>< o >            │
- │  ~=>         , ,  \|/   \|/         o.            │
- │  . . _ , . _ . . , . . . o , . . _ , . . . , . .  │
- └───────────────────────────────────────────────────┘
-  Day 3  ·  25.4°C  ·  Water ███████░░ 72%  ·  128 TP
+╭───────────────────────────────────── termquarium ──────────────────────────────────────╮
+│                                     _/\          _/\    _/\                            │
+│                                 _/\=<=o>        ><=o>  ><=o>                           │
+│                  /|            =<=o>                                                   │
+│                >< o >                             ,>                                   │
+│|^                \|                                                                    │
+│|.-.         /|                                               /\_                       │
+│|(@)       =< o >                                            <o=><                      │
+│|`-'         \| *  /^\      (                  Y  /     *             /^\      |        │
+│                {=-o__>=    (      *  /^\     / \/      {           =~o__><    (        │
+│      *         {__         |      {><__o~= =/==/       {          / ___ \     (        │
+│      {         {  \_       )      {     { /===/        }         / /   \ \    (        │
+│      }        /}__~w~      )      {     }/=\|/\_\|/    } <=~  ~=>/_|   |_\|/  (   ~w~  │
+│.,'..o'o....,'..,.o,..'o,,.....'.,._..,_.,,._oo.._o..o'_o,.,_.,.o,..,,o,_.,o..o...,..,o.│
+│o:.o::°..o:.:.:..:.::0.:.:0.0.0::.°:.:o:o.0.:o°°::o.::°.:.::..:.o..:..::.:.:.:0.00::..::│
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+ Tick 59 │ Temp 25.0 °C │ Water 99% │ pH 7.0 │ NH3 0.0 NO3 5 │ Fish 11 │ TP 0 │ 10:00
 ```
-
-## What it is
-
-A self-contained ecosystem you watch rather than win. The tank has water
-chemistry, a nitrogen cycle, an algae problem, a cleanup crew, a food web, and a
-population of fish that each have a species, a life stage, a colour variant, a
-name, and a set of needs. Leave it alone for a day and you'll find a summary of
-what happened when you get back.
 
 ## Features
 
-### A living simulation
-- **Fixed-timestep loop** at 10 ticks/second, decoupled from a 30 FPS renderer,
-  so behaviour is consistent regardless of how busy the machine is.
-- **Fish lifecycle** — every fish is a *fry*, *juvenile*, *adult* or *elder*,
-  ages over in-game hours, and changes speed and sprite complexity as it grows.
-- **Hunger, health, sickness and death**, plus medicine (`m`) and netting out
-  the dead (`c`).
-- **Genetics** — fry inherit a colour variant (*standard*, *gold*, *albino*,
-  *pastel*) from a parent, with a small chance of mutation, so tints drift over
-  generations.
+### Creatures
+- **Seven built-in species:** Neon Tetra, Guppy, Angelfish and Corydoras
+  Catfish, plus Nerite Snail, Mystery Snail and Cherry Shrimp.
+- **Lifecycle and genetics:** fish pass through fry, juvenile, adult and elder
+  stages. Fry inherit a colour variant (standard, gold, albino, pastel) from a
+  parent, with a small chance of mutation.
+- **Behaviour from traits, not species ids,** so custom species get the same
+  behaviours: tight schools patrol the tank side to side, bottom dwellers sift
+  and perch, grazers clean algae, shy fish hide, and stressed fish may surf the
+  glass. Territorial chases and fin nipping are available as traits too.
+- **Glass climbing:** snails crawl up and down the side glass with their own
+  vertical sprites.
+- **Day and night:** a 24-hour tank clock (lights 08:00–20:00, dusk either
+  side) drives diurnal, nocturnal, crepuscular and round-the-clock species.
+- **Breeding:** healthy pairs court and reproduce according to their species:
+  live birth, scattered eggs, spawning sites, or carried eggs and clutches for
+  invertebrates. Angelfish bond for life, need a flat slate or broad leaf, and
+  guard their eggs and fry.
+- **Predation:** hungry hunters take fry, young invertebrates and sometimes
+  small adults. Plants, moss and decorations give cover.
+- **Inspector:** `Tab` or click a creature to see its age, hunger, health,
+  stress, diet, what it is doing and what that says about the tank.
 
-### Species-authentic behaviour
-Every behaviour is composed from a species' trait tables (`movement`,
-`social`, `diet_profile`, `predation`, `breeding`), never from its id, so a new
-species defined in TOML gets the same behaviours as the built-ins. The
-inspector names what a creature is doing right now, with a line on what that
-says about the tank.
+### Water and care
+- **Chemistry:** temperature, water quality, pH, ammonia and nitrate. Waste and
+  corpses release ammonia, a biofilter turns it into nitrate, plants absorb
+  both, and a water change dilutes them and nudges pH toward neutral.
+- **Comfort zones:** each species has preferred temperature and pH ranges.
+  Lasting discomfort builds stress, which harms health and stops courtship.
+- **Four foods:** Tropical Flakes (drift down), Sinking Cory Wafers (drop to
+  the gravel), Frozen Bloodworms (a protein treat that fouls water if overfed)
+  and Veggie Wafers. A varied diet built on each species' staple keeps fish
+  colourful and fertile.
+- **Upkeep:** feed, set the heater (20–30 °C), change water, treat sickness,
+  net out the dead and trim overgrown plants.
 
-- **Day and night** — the tank lights run on a 24-hour clock (on 08:00–20:00,
-  dusk either side; the HUD clock is yellow, orange or blue). Diurnal fish
-  sleep at night; nocturnal ones tuck into caves and plants under the lights
-  and come out at dusk; crepuscular ones are busiest at dawn and dusk.
-- **Company** — fish kept below their species' minimum group size grow
-  stressed, and the inspector says how many they want.
-- **Grazing** — algae-eating fish (and snails) rasp algae off the glass and
-  gravel.
-- **Territory and fin nipping** — territorial fish claim a patch and chase
-  intruders off it; bored, crowded or underfed fin-nippers tear the fins of
-  slower, long-finned tankmates, which stresses them and wears them down.
-- **Corydoras** shoal loosely along the floor, **sift** the substrate for
-  sunken food, and **rest** together on the gravel, a flat rock or a low leaf.
-  Now and then one darts up for an **air gulp** — rarely in clean water, far
-  more often when the water is dirty, warm or unaerated (low oxygen). A water
-  change, a sudden heater swing or poor water sends them **glass surfing**
-  frantically up and down the glass.
-- **Neon Tetras** **school** tightly, matching heading, and want a school of
-  five or more. A fright, lasting stress, or much bigger fish nearby when
-  their school is small sends them **hiding** in tall plants or driftwood. Healthy schoolmates have brief,
-  harmless **sparring** chases; stressed ones turn **lethargic** and faded.
-- **Angelfish** cruise in loose groups, or alone. A ready pair **bonds for
-  life** and **courts** beside a free Amazon Sword leaf or flat slate, lays its
-  eggs right on it, and both parents **guard the nest**, fanning the clutch,
-  while one breaks off to chase tankmates **territorially** out of the nest
-  area. The eggs hatch into fry the parents keep guarding, driving off hunters.
-  A stressed, first-time pair may eat its first clutch. Angelfish are **ambush
-  predators**: they creep up unnoticed on exposed fry, baby snails and
-  shrimplets, then strike — snapping those up even when only peckish, and
-  taking adult neons when properly hungry.
+### Plants, hardscape and Tank Points
+- **Plants:** Vallisneria, Anacharis, Amazon Sword, Java Fern, Java Moss,
+  Duckweed and Hornwort grow and spread. Dense surface mats dim the tank.
+- **Hardscape:** River Rock, Flat Slate Stone, Driftwood Branch, Rock Cave,
+  Castle, Treasure Chest and Air Stone provide shelter, perches, egg sites or
+  bubbles; driftwood slowly lowers pH.
+- **Tank Points:** earned over time and from trimming, and spent in the shop on
+  fish, cleaners, plants and decorations.
 
-### Ecology and food webs
-- **Courtship and breeding** — well-fed, healthy adults circle a shared point
-  trailing `<3` hearts, then breed as their species does: livebearers give
-  birth, egg scatterers leave eggs among the plants, and leaf/slate spawners,
-  cave spawners and bubble nesters lay at their spot (and court only if the
-  tank has one free), guarding the eggs (and fry) if their species does.
-- **Predation** — big, hungry fish hunt fry, baby snails and shrimplets; prey
-  shelter in dense plants, moss and decorations, and fry dart for cover. Parents
-  spare their own fry for a grace period.
-- **Cleaner invertebrates** — snails crawl the substrate and glass rasping algae;
-  cherry shrimp scuttle along the floor and can become *berried* with eggs.
-- **Spawning surfaces** — substrate/leaf spawners like Angelfish only breed when
-  a flat stone or broad-leaf plant (Amazon Sword) is available to lay eggs on.
-- **Living plants** — anchor to the substrate or float at the surface, grow as
-  they absorb waste, spread runners, shelter small fish, and can overgrow until
-  trimmed (`t`). Java Moss carpets shelter fry and shrimplets, while floating
-  Hornwort grows fast and rapidly draws down nitrate and ammonia; dense surface
-  mats dim the tank until thinned.
-- **Hardscape and aquascaping** — place River Rocks, Flat Slate Stones,
-  Driftwood Branches, Rock Caves, Castles, Treasure Chests and Air Stones from
-  the shop (`s`) or builder (`b`). They give bottom-dwellers resting perches,
-  provide egg-laying surfaces, emit aerator bubbles, and shelter shy fish —
-  reducing their stress — while driftwood slowly leaches gentle tannins.
+### Builder, sound and radio
+- **Builder** (`b`) has three tabs: **Aquascape & Spawn**, **Parameters** and
+  **Content Packs**. Free Build mode places and spawns at no cost.
+- **Sound effects** are synthesized in memory, including soft aerator bubbles.
+- **Internet radio** (`r`) is a retro tuner with four bands (Lofi & Chill,
+  Ambient, Classical, Synth & Retro) and streams from SomaFM, Nightride FM,
+  Radio Swiss Classic, WCPE and BR-Klassik. It keeps playing after you close
+  the tuner. Without a sound device the tank runs silently.
 
-### Tank care and economy
-- **Water chemistry** — temperature, quality, pH, ammonia (NH₃) and nitrate
-  (NO₃) are all tracked. A **heater** (`+`/`-`) brings the water gradually to
-  its setting. Uneaten food, waste and dead fish foul the water and release
-  ammonia (a corpse spikes it), biofilter bacteria convert it to nitrate,
-  plants absorb it back out, and a partial water change (`w`) dilutes it all
-  and nudges pH back toward neutral.
-- **Species have their own comfort zones** — every species has a preferred
-  temperature and pH range: Neon Tetras like soft, slightly acidic water
-  (pH 6.0–7.0, 22–26 °C), Corydoras mild water (22–25 °C, pH 6.5–7.5) and are
-  extra sensitive to ammonia and dirty gravel, and Angelfish like it warm
-  (25–28 °C, pH 6.5–7.4). Outside its range a creature's **stress** climbs;
-  lasting stress wears down health, raises the risk of illness and stops
-  courtship. The inspector names what's bothering it (*too cold*, *pH too
-  high*, *dirty gravel*…).
-- **Four foods, each with its own physics** — pick with `1`–`4` (or open the
-  feed selector with `F`) and drop with `f`:
-  1. **Tropical Flakes** float briefly, then drift slowly down through
-     midwater — the staple for Neon Tetras and Angelfish.
-  2. **Sinking Cory Wafers** drop straight to the gravel and are nibbled away
-     over several bites — the staple for Corydoras, snails and shrimp.
-  3. **Frozen Bloodworms** wriggle down through midwater: a protein treat that
-     brightens colours and conditions fish for breeding, but rots fast and
-     fouls the water if overfed.
-  4. **Veggie Wafers** sink to the bottom — for Mystery Snails and Cherry
-     Shrimp, and a greens supplement for Angelfish.
-- **Diet and nutrition** — each fish tracks its recent meals and earns a
-  **nutrition variety** score. Its staple plus the occasional supplement keeps
-  it vividly coloured and fertile; living only on food it merely tolerates (or
-  only on treats) fades its colours, slows its growth and costs it health.
-- **Medicine** (`m`) and **maintenance** (`t`, `c`).
-- **Tank Points economy and shop** (`s`) — earn points passively (and from
-  trimming overgrown plants), then spend them on fish, cleanup crew, plant
-  cuttings and hardscape decorations.
+## Saves and settings
 
-### Persistence and "away" time
-- **Autosave** every 60 seconds and on a clean exit to
-  `~/.local/share/termquarium/save.json` (JSON), written atomically via a
-  temp-file rename so a crash can't corrupt it. An unreadable save is moved
-  aside rather than overwritten. The save holds the whole tank: every fish's
-  behaviour, pair bond, stress, fin damage and colour variant, invertebrates,
-  egg clutches and nests, plants, placed hardscape, food/waste/algae, water
-  chemistry, the active food, Free-Build state, Tank Points and the tick
-  count. New fields default when missing, so older saves keep loading.
-- **Offline catch-up** replays the time you were gone in coarse steps, capped at
-  **24 hours** by default, and skips what only matters on screen. Plants grow
-  and overgrow, driftwood keeps softening the pH, the nitrogen cycle turns
-  waste into ammonia and nitrate, invertebrates and bonded pairs breed, and
-  fin nippers and hunters stay active, all at gentler "away" rates and with
-  your settings' multipliers on top. Hunters only take fry and young
-  invertebrates while you're gone, and cover hides most of those. A summary
-  modal shows the time away, births, deaths (including who ate whom), growth,
-  fin nips, plant growth and overgrowth, and the water before and after.
-- **Settings** (simulation speed, heater target, hunger/waste/algae/sickness/
-  breeding rates, predation, catch-up cap, lighting mode, free build, sound
-  switches and volumes, and the radio station) are
-  edited live in the builder and saved to
-  `~/.local/share/termquarium/config.toml`. Missing keys fall back to their
-  defaults, so a partial or hand-edited file always loads.
-  `separation_scale` (hand-edited only, default `1.0`) sets how much room
-  schooling fish give each other; `0` lets them overlap freely.
+Files live in `$XDG_DATA_HOME/termquarium/`, or `~/.local/share/termquarium/`:
 
-### Building and atmosphere
-- **Builder overlay** (`b`) with three tabs: **Aquascape & Spawn** (place,
-  slide and remove hardscape; plant cuttings; spawn any registered fish or
-  invertebrate), **Parameters** (live settings), and **Content Packs** (every
-  loaded definition, built-in or custom, plus load warnings, with `r` to
-  hot-reload your TOML).
-- **Free build / sandbox** mode skips Tank Point costs in the builder.
-- **Lighting** follows the tank clock (`Auto`) or can be pinned to `Day`,
-  `Dusk` or `Night`; the water tint and every species' activity cycle follow
-  it.
-- **Aerator streams**: air stones send up columns of bubbles that grow from
-  `.` to `o` to `O` as they rise.
+| Path          | Contents                                                |
+| ------------- | ------------------------------------------------------- |
+| `save.json`   | The tank: creatures, eggs, plants, decor, water, points |
+| `config.toml` | Settings                                                |
+| `radio.toml`  | Your own stations (a commented starter is written)      |
+| `content/`    | Custom species, plants and decorations                  |
 
-### Sound and radio (optional)
-- **Procedural sound effects**, synthesized in memory (no audio files): a
-  water plop for feeding, a splash and whoosh for water changes, a snip for
-  trimming, soft bloops and chimes for netting and medicine, a warm two-note
-  chime when eggs are laid or fry are born, and a click as the radio dial
-  turns.
-- **Air bubbler ambience**: aerators make sparse, quiet, randomly pitched
-  bubble pops that follow the bubbles they release. They can be switched off
-  on their own (`b` in the radio, or the builder's **Parameters** tab).
-- **Internet radio** (`r`): a retro desk-radio tuner with four bands (Lofi &
-  Chill, Ambient, Classical, Synth & Retro), a dial with a moving needle, a
-  live / buffering / stopped readout, a volume gauge and dancing VU bars. The
-  built-in stations are ad-free streams from SomaFM, Nightride FM, Radio Swiss
-  Classic, WCPE and BR-Klassik. Add your own in
-  `~/.local/share/termquarium/radio.toml` (a commented starter file is written
-  there the first time). Direct MP3, AAC and Ogg streams work, as do `.pls` and
-  `.m3u` playlists; HLS does not. The radio keeps playing when you close the
-  tuner, shows as `♪ Station` in the HUD, and resumes at the next launch if it
-  was on when you quit.
-- **Never in the way**: the sound device is opened on a background thread,
-  streams buffer and decode on their own worker thread, and with no sound
-  device (headless, SSH, no sound server) the tank simply runs silently and
-  the tuner says why.
+The tank autosaves every 60 seconds and on a clean exit. Saves are written to a
+temporary file and renamed into place. A save that can't be loaded is renamed to
+`save.unreadable-<time>.json` and a new tank is started.
 
-### Everything is content
-- Species, plants and decorations are **data**, not code. The built-ins live in
-  `src/content/defaults/*.toml`; drop your own TOML into
-  `~/.local/share/termquarium/content/{species,plants,decor}/` to add or retune
-  content. A custom entry whose `id` matches a built-in replaces it.
-- Loading **never fails**: bad files are skipped and reported in-game under the
-  Builder's **Content Packs** tab (with `r` to hot-reload) instead of crashing.
-- Sprites, palettes, masks, animation, movement styles, social traits, diets,
-  predation and breeding are all described in TOML — see the
-  **[Custom Content & Modding Guide](docs/custom-content.md)** for the full
-  schema and ready-to-run recipes.
+On start-up the tank catches up on the time it was closed (up to 24 hours by
+default) at gentler rates, and shows a summary if you were gone at least a
+minute.
 
-## Running it
+Most settings are edited in the Builder's **Parameters** tab or the radio tuner.
+Missing keys in `config.toml` use their defaults.
+
+| Key                            | Default | Meaning                                  |
+| ------------------------------ | ------- | ---------------------------------------- |
+| `simulation_speed`             | `1.0`   | Tank time multiplier; `0` pauses         |
+| `target_temperature_c`         | `25.0`  | Heater setting                           |
+| `lighting_mode`                | `"auto"` | `auto`, `day`, `dusk` or `night`        |
+| `hunger_decay`, `waste_growth`, `algae_growth`, `sickness_chance`, `breeding_rate` | `1.0` | Rate multipliers |
+| `predation_enabled`            | `true`  | Whether predators hunt                   |
+| `offline_catchup_cap_hours`    | `24`    | Catch-up limit; `0` disables it          |
+| `free_build`                   | `false` | Sandbox mode (the save remembers it)     |
+| `separation_scale`             | `1.0`   | Room between schooling fish (file only)  |
+| `audio_enabled`, `sfx_enabled`, `bubbler_sfx_enabled` | `true` | Sound switches    |
+| `sfx_volume`, `radio_volume`   | `0.6`, `0.7` | Volumes, `0.0`–`1.0`                |
+| `radio_enabled`, `last_radio_station_id` | `false`, unset | Resume the radio at launch |
+
+## Running and testing
 
 You need a recent stable Rust toolchain — the crate uses **edition 2024**, so
 **Rust 1.85+**.
@@ -227,6 +130,7 @@ Run the test suite with:
 
 ```sh
 cargo test
+cargo test --no-default-features  # without audio dependencies
 ```
 
 Sound is the default `audio` Cargo feature (rodio, symphonia and ureq). On
@@ -246,9 +150,8 @@ the network and the decoder end to end:
 cargo test live_radio -- --ignored --nocapture
 ```
 
-> The included `flake.nix` pins the toolchain for the author's machine and
-> references a local `path:` devshell, so it will not evaluate elsewhere. Plain
-> `cargo` is the portable way to build.
+> `flake.nix` imports a devshell from a local path on the author's machine, so
+> it won't evaluate elsewhere. Use plain `cargo` instead.
 
 ## Controls
 
@@ -292,29 +195,24 @@ cargo test live_radio -- --ignored --nocapture
   needle (or stop it if it's already playing); `+`/`-` or `]`/`[` radio
   volume; `b` toggle air bubbler sounds; `m` mute or unmute all sound;
   `Esc`/`r`/`q` close and leave the radio playing.
-- **Away summary:** `Enter`/`Space`/`q`/`Esc` dismiss.
+- **Help (`?`) and away summary:** `Esc`/`q` close; `Enter`/`Space` also
+  dismiss the away summary.
 
 The inspector card is pinned to the tank's top-left corner.
 
-## Adding your own content
+## Custom content
 
-See the **[Custom Content & Modding Guide](docs/custom-content.md)** for the
-complete schema reference (every field, enum, default and validation rule for
-`[[species]]`, `[[plant]]`, and `[[decor]]`), four copy-paste recipes, ASCII
-sprite & mirroring rules, and troubleshooting tips.
-
-To get started right away, create one or more TOML files under your data
-directory (`$XDG_DATA_HOME/termquarium/content/` if set):
+Species, plants and decorations are TOML data. The built-ins are in
+`src/content/defaults/`; add your own under the data directory:
 
 ```
 ~/.local/share/termquarium/content/
-  species/*.toml   [[species]]  — fish and invertebrates
-  plants/*.toml    [[plant]]    — living flora
-  decor/*.toml     [[decor]]    — decorations
+  species/*.toml   [[species]]  fish and invertebrates
+  plants/*.toml    [[plant]]    living plants
+  decor/*.toml     [[decor]]    decorations
 ```
 
-The smallest valid species is just this; every other table and key has a
-default (a peaceful, diurnal, flake-eating community fish that scatters eggs):
+A species needs only an `id`, a `name` and a sprite:
 
 ```toml
 [[species]]
@@ -325,50 +223,21 @@ name = "Platy"
 frames = [['><>']]
 ```
 
-Or combine trait tables to build richer behaviours (air-gulping, territory,
-schooling, grazing, bubble-nesting, and water comfort ranges):
+An `id` matching a built-in replaces it. Press `r` on the Builder's **Content
+Packs** tab to reload. Bad files or entries are skipped and listed there.
 
-```toml
-[[species]]
-id = "betta"
-name = "Betta"
-description = "Territorial labyrinth fish that builds bubble nests."
+The **[Custom Content & Modding Guide](docs/custom-content.md)** covers the full
+schema, recipes, sprite and glass-climbing art, and troubleshooting.
 
-[species.sprite]
-frames = [[' }<o>'], [' {<o>']]
-anchor = { x = 3, y = 0 }
-color = "light_magenta"
-
-[species.movement]
-locomotion_style = "glide"
-preferred_zones = ["surface", "upper"]
-surface_air_gulper = true
-air_gulp_interval_ticks = 6000
-
-[species.social]
-social_mode = "territorial_solitary"
-territorial_aggression = 0.8
-long_finned = true
-
-[species.breeding]
-reproduction_mode = "bubble_nester"
-parental_care = "guard_eggs_and_fry"
-brood_size = [3, 6]
-
-[species.stats]
-temperature = { min = 24.0, max = 28.0 }
-ph = { min = 6.5, max = 7.5 }
-```
-
-Save the file, open the Builder (`b`) → **Content Packs**, and press `r` to
-hot-reload it into your running tank. Unknown keys and invalid values are
-reported as non-fatal warnings in the Content Packs tab rather than crashing.
-See [`docs/custom-content.md`](docs/custom-content.md) for the full guide and
-`src/content/defaults/` for all built-in definitions.
+Radio stations go in `radio.toml` (restart to load). Each `[[station]]` takes
+`id`, `name`, `category` (one of the four bands), `url` and an optional
+`frequency_label`. Direct MP3, AAC and Ogg streams and `.pls`/`.m3u` playlists
+work.
 
 ## Project layout
 
 ```
+Cargo.toml           Crate manifest and the `audio` feature
 docs/
   custom-content.md  Custom content & modding guide (schema, recipes, sprites)
 src/
@@ -402,8 +271,10 @@ src/
     flora.rs         Plant growth, spreading, overgrowth and trimming
     hardscape.rs     Decorations: placement, rendering, pH, shelter, perches
     invertebrates.rs Snails, shrimp, algae, egg clutches, Tank Points
+    surface.rs       Glass and floor contact for climbing creatures
     inspect.rs       Creature views, behaviour status and tooltips, picking
     storage.rs       JSON save/restore and offline catch-up
+    testdata/        Old-format save used by compatibility tests
   content/
     mod.rs           ContentRegistry: built-ins + user TOML, never fails to load
     schema.rs        Serde schema for species / plants / decor
@@ -422,19 +293,10 @@ The simulation knows nothing about the terminal: the UI tells `World` the
 interior size via `resize`, and every entity is clamped in bounds, so shrinking
 the window can never push a fish out of the tank.
 
-## Built by AI agents
+## Development
 
-This project was **created entirely by AI coding agents** — all of it:
-
-- the simulation, UI, content system and tests in `src/`;
-- the built-in species, plants and decorations in the TOML files;
-- the commit history;
-- this README.
-
-A human set the direction, made the design decisions, and reviewed the output,
-but wrote none of the source. Treat it as an AI-authored codebase: read it,
-test it, and judge it on its merits rather than on assumptions about how (or by
-whom) it was written.
+termquarium was built with AI coding agents under human direction and design
+guidance, with human testing and review.
 
 ## License
 
