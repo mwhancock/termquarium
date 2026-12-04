@@ -1,12 +1,21 @@
-//! Cleaner invertebrates: mystery snails, cherry shrimp and the algae they
+//! Cleaner invertebrates (snails, shrimp and the like) and the algae they
 //! graze on.
 //!
 //! Invertebrates are simulated apart from [`crate::sim::entities::Fish`]
-//! because their behaviour is surface-bound. Snails crawl the substrate and
-//! the left/right glass, pausing to rasp algae off it; shrimp scuttle along
-//! the floor in short bursts and occasionally hop. Both draw their stats,
-//! diet, cleaning and breeding rules from the same [`ContentRegistry`] species
-//! definitions as fish, so new cleanup crew can be added as content.
+//! because their behaviour is surface-bound. Everything they do comes from
+//! their species' traits, never their id:
+//!
+//! - `locomotion_style` picks the body plan ([`InvertebrateKind`]): a
+//!   `bottom_hop` (or `dart_and_hover`) species scuttles along the floor in
+//!   bursts with the odd hop; anything else crawls. A crawler with
+//!   `glass_wall` in its `preferred_zones` climbs the side glass too.
+//! - `grazes_tank_algae` rasps algae off the glass and gravel;
+//!   `scavenges_detritus` picks up settled waste; dropped food is eaten per
+//!   the `diet_profile` lists.
+//! - `reproduction_mode` decides how it breeds: an `invertebrate_clutch` on
+//!   the glass above the waterline, a `berried_carrier` carrying eggs until
+//!   they hatch, or a `livebearer` releasing young directly.
+//! - `activity_cycle` slows it down outside its active hours.
 //!
 //! The module also owns the tank's algae field, snail egg clutches and the
 //! Cherry Shrimp "berried" lifecycle, plus the Tank Points economy used by the
@@ -18,10 +27,14 @@ use rand::RngExt;
 use rand::rngs::SmallRng;
 use serde::{Deserialize, Serialize};
 
-use crate::content::{FishSpeciesDef, Food, SpeciesClass};
+use crate::content::{FishSpeciesDef, FoodFit, LocomotionStyle, ReproductionMode, SpeciesClass};
 use crate::sim::World;
-use crate::sim::care::{FoodFlake, Waste};
+use crate::sim::care::{FoodParticle, Waste};
+use crate::sim::chemistry::{
+    STRESS_HARMFUL, comfort_stress, is_bottom_dweller, relax_stress, stress_drain_per_hour,
+};
 use crate::sim::entities::{ColorVariant, Facing, LifeStage, Pace};
+use crate::sim::nutrition::{appetite, meal_value};
 
 /// Most algae cells the tank will hold at once.
 pub const MAX_ALGAE: usize = 80;
@@ -63,25 +76,28 @@ const ALGAE_GROWTH_PER_HOUR: f32 = 0.35;
 
 // ── Snails & shrimp ─────────────────────────────────────────────────────────
 
-/// Which cleaner this is.
+/// An invertebrate's body plan, which decides how it moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InvertebrateKind {
-    /// Crawls the substrate and glass, grazing algae.
+    /// A shelled crawler: creeps over the substrate (and the glass, if it
+    /// climbs). Its young have hard shells.
     Snail,
-    /// Scuttles the substrate in bursts, eating fallen flakes and waste.
+    /// A scuttler: darts along the substrate in bursts, with the odd hop.
     Shrimp,
 }
 
 impl InvertebrateKind {
-    /// Classify a species by its behaviour flags.
+    /// The body plan of a species, from its `locomotion_style`.
     pub fn from_species(def: &FishSpeciesDef) -> Self {
-        if def.behavior.scuttles {
-            Self::Shrimp
-        } else {
-            Self::Snail
+        match def.movement.locomotion_style {
+            LocomotionStyle::BottomHop | LocomotionStyle::DartAndHover => Self::Shrimp,
+            _ => Self::Snail,
         }
     }
 }
+
+/// Speed of an invertebrate outside its active hours, as a share of normal.
+const DROWSY_SPEED: f32 = 0.35;
 
 /// The surface a snail is currently on (ignored by shrimp).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,14 +117,17 @@ pub const SNAIL_EGG_INCUBATION_HOURS: f32 = 3.0;
 /// In-game hours a shrimp carries its eggs before releasing shrimplets.
 pub const SHRIMP_BERRY_HOURS: f32 = 2.0;
 
-/// Snail grazing rate, in algae units per second.
-const SNAIL_GRAZE_PER_SEC: f32 = 0.2;
+/// Grazing rate, in algae units per second.
+const GRAZE_PER_SEC: f32 = 0.2;
 /// Hunger removed per unit of algae grazed.
 pub(super) const ALGAE_NUTRITION: f32 = 25.0;
 /// How close a shrimp must be to eat a flake or waste particle.
 const SHRIMP_EAT_REACH: f32 = 1.3;
-/// Hunger removed by one fallen flake.
-pub(super) const FLAKE_NUTRITION: f32 = 10.0;
+/// Share of a food's value an invertebrate gets from one bite: they are
+/// smaller than fish, so a bite goes a little less far.
+pub(super) const INVERTEBRATE_BITE_SHARE: f32 = 0.85;
+/// How far, in cells, a cleaner will go for dropped food it eats.
+const FOOD_SCENT_RADIUS: f32 = 14.0;
 /// Hunger removed by one particle of waste.
 pub(super) const WASTE_NUTRITION: f32 = 5.0;
 
@@ -166,6 +185,10 @@ pub struct Invertebrate {
     pub phase: f32,
     /// Seconds until the next waste particle.
     pub waste_timer: f32,
+    /// Stress on a `0.0..=100.0` scale, drifting toward how far the water
+    /// sits from what its species prefers.
+    #[serde(default)]
+    pub stress: f32,
     pub dead: bool,
 }
 
@@ -173,12 +196,13 @@ pub struct Invertebrate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvEvent {
     None,
-    /// A snail wants to lay a clutch of `eggs` on the glass.
-    SnailClutch {
+    /// It wants to lay a clutch of `eggs` on the glass by the waterline.
+    Clutch {
         eggs: u16,
     },
-    /// A berried shrimp is releasing `eggs` shrimplets.
-    ShrimpBrood {
+    /// It is releasing `eggs` young (a berried carrier's eggs hatching, or a
+    /// livebearer giving birth).
+    Brood {
         eggs: u16,
     },
 }
@@ -235,7 +259,7 @@ impl Invertebrate {
 
         let (surface, x, y) = if width == 0 || water_rows == 0 {
             (Surface::Floor, 0.0, 0.0)
-        } else if kind == InvertebrateKind::Snail && def.behavior.climbs_glass {
+        } else if kind == InvertebrateKind::Snail && def.movement.climbs_glass() {
             match rng.random_range(0..3u8) {
                 0 => (Surface::GlassLeft, 0.0, rand_f32(rng, 0.0, bottom)),
                 1 => (Surface::GlassRight, max_x, rand_f32(rng, 0.0, bottom)),
@@ -275,8 +299,16 @@ impl Invertebrate {
             seed: rng.random(),
             phase: rand_f32(rng, 0.0, TAU),
             waste_timer: rand_f32(rng, 120.0, 1200.0),
+            stress: 0.0,
             dead: false,
         }
+    }
+
+    /// Take one bite of `food`, which suits this creature as `fit`.
+    pub(super) fn eat(&mut self, food: &mut FoodParticle, fit: FoodFit) {
+        let value = meal_value(food.props().nutrition, fit) * INVERTEBRATE_BITE_SHARE;
+        food.take_bite();
+        self.hunger = (self.hunger - value).max(0.0);
     }
 
     pub fn is_alive(&self) -> bool {
@@ -293,7 +325,8 @@ impl Invertebrate {
 
     /// Advance this creature one tick: ageing, hunger, health, movement and
     /// breeding. Feeding is handled by the world, which owns the algae and
-    /// the debris.
+    /// the debris. `awake` is how active its species is under the current
+    /// lighting (see [`crate::sim::daylight`]).
     #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
@@ -303,21 +336,23 @@ impl Invertebrate {
         width: u16,
         water_rows: u16,
         water_quality: f32,
+        comfort: f32,
         breeding_rate: f32,
+        awake: f32,
         rng: &mut SmallRng,
     ) -> InvEvent {
         if self.dead {
             return InvEvent::None;
         }
         self.grow_older(1, tick_rate, def);
-        self.metabolise(dt, def, water_quality, Pace::LIVE);
+        self.metabolise(dt, def, water_quality, comfort, Pace::LIVE);
         if self.check_death(tick_rate, def) {
             return InvEvent::None;
         }
 
         self.breed_cooldown = (self.breed_cooldown - dt).max(0.0);
 
-        self.move_stage(def, dt, width, water_rows, rng);
+        self.move_stage(def, dt, width, water_rows, awake, rng);
 
         self.reproduce(def, dt, breeding_rate, rng)
     }
@@ -331,23 +366,35 @@ impl Invertebrate {
         }
     }
 
-    /// Hunger and stress damage (or recovery) over `dt` sim seconds, at `pace`.
+    /// Hunger and stress damage (or recovery) over `dt` sim seconds, at
+    /// `pace`. `comfort` is the target stress from water chemistry (see
+    /// [`crate::sim::chemistry::comfort_stress`]).
     pub(super) fn metabolise(
         &mut self,
         dt: f32,
         def: &FishSpeciesDef,
         water_quality: f32,
+        comfort: f32,
         pace: Pace,
     ) {
         let hours = dt / 3600.0;
         self.hunger = (self.hunger + def.stats.hunger_per_hour * hours * pace.metabolism)
             .min(pace.hunger_cap.max(self.hunger))
             .clamp(0.0, 100.0);
+        self.stress = relax_stress(self.stress, comfort, hours);
 
         let stressed = water_quality < def.stats.min_water_quality || self.hunger >= 95.0;
+        let wear = stress_drain_per_hour(self.stress) * hours * pace.stress;
         if stressed {
             self.health = (self.health - 3.0 * hours * pace.stress).clamp(0.0, 100.0);
-        } else if self.hunger < 60.0 && self.health < 100.0 {
+        }
+        if wear > 0.0 {
+            self.health = (self.health - wear).clamp(0.0, 100.0);
+        } else if !stressed
+            && self.hunger < 60.0
+            && self.health < 100.0
+            && self.stress < STRESS_HARMFUL
+        {
             self.health = (self.health + 2.0 * hours).clamp(0.0, 100.0);
         }
     }
@@ -378,7 +425,7 @@ impl Invertebrate {
     ) -> InvEvent {
         let hours = dt / 3600.0;
         let fed = self.hunger < WELL_FED_HUNGER && self.health >= BREED_HEALTH;
-        if def.breeding.enabled
+        if def.breeding.breeds()
             && fed
             && self.life_stage >= LifeStage::Adult
             && self.breed_cooldown <= 0.0
@@ -388,12 +435,16 @@ impl Invertebrate {
             if p > 0.0 && rng.random_bool(p as f64) {
                 let eggs = roll_brood(def, rng);
                 self.breed_cooldown = def.breeding.cooldown_hours * 3600.0;
-                match self.kind {
-                    InvertebrateKind::Snail => return InvEvent::SnailClutch { eggs },
-                    InvertebrateKind::Shrimp => {
+                match def.breeding.reproduction_mode {
+                    ReproductionMode::InvertebrateClutch => return InvEvent::Clutch { eggs },
+                    ReproductionMode::BerriedCarrier => {
                         self.berried = true;
                         self.berry_secs = 0.0;
                     }
+                    ReproductionMode::None => {}
+                    // Livebearers, and any fish-only mode content validation
+                    // would have refused, release their young directly.
+                    _ => return InvEvent::Brood { eggs },
                 }
             }
         }
@@ -403,7 +454,7 @@ impl Invertebrate {
             if self.berry_secs >= SHRIMP_BERRY_HOURS * 3600.0 {
                 self.berried = false;
                 self.berry_secs = 0.0;
-                return InvEvent::ShrimpBrood {
+                return InvEvent::Brood {
                     eggs: roll_brood(def, rng),
                 };
             }
@@ -417,18 +468,23 @@ impl Invertebrate {
         dt: f32,
         width: u16,
         water_rows: u16,
+        awake: f32,
         rng: &mut SmallRng,
     ) {
-        let speed = def.movement.speed * self.life_stage.speed_scale();
+        let drowsy = DROWSY_SPEED + (1.0 - DROWSY_SPEED) * awake.clamp(0.0, 1.0);
+        let speed = def.movement.speed * self.life_stage.speed_scale() * drowsy;
         let max_x = width.saturating_sub(1) as f32;
         let bottom = water_rows.saturating_sub(1) as f32;
         match self.kind {
-            InvertebrateKind::Snail => self.crawl_snail(speed, dt, max_x, bottom),
+            InvertebrateKind::Snail => {
+                let climbs = def.movement.climbs_glass();
+                self.crawl_snail(speed, dt, max_x, bottom, climbs);
+            }
             InvertebrateKind::Shrimp => self.scuttle_shrimp(speed, dt, max_x, bottom, rng),
         }
     }
 
-    fn crawl_snail(&mut self, speed: f32, dt: f32, max_x: f32, bottom: f32) {
+    fn crawl_snail(&mut self, speed: f32, dt: f32, max_x: f32, bottom: f32, climbs: bool) {
         match self.surface {
             Surface::Floor => {
                 let dir = match self.target {
@@ -450,12 +506,21 @@ impl Invertebrate {
                     self.x = 0.0;
                 } else if self.x <= 0.0 {
                     self.x = 0.0;
-                    self.surface = Surface::GlassLeft;
-                    self.glass_dir = -1.0;
+                    if climbs {
+                        self.surface = Surface::GlassLeft;
+                        self.glass_dir = -1.0;
+                    } else {
+                        // Can't climb: turn back along the floor.
+                        self.vx = speed;
+                    }
                 } else if self.x >= max_x {
                     self.x = max_x;
-                    self.surface = Surface::GlassRight;
-                    self.glass_dir = -1.0;
+                    if climbs {
+                        self.surface = Surface::GlassRight;
+                        self.glass_dir = -1.0;
+                    } else {
+                        self.vx = -speed;
+                    }
                 }
                 self.update_facing();
             }
@@ -556,7 +621,9 @@ impl Invertebrate {
         match self.surface {
             Surface::GlassLeft => self.x = 0.0,
             Surface::GlassRight => self.x = max_x,
-            Surface::Floor => self.y = bottom,
+            // A shrimp mid-hop stays in the water; it lands on its own.
+            Surface::Floor if !self.airborne => self.y = bottom,
+            Surface::Floor => {}
         }
         if self.surface != Surface::Floor && max_x <= 0.0 {
             self.surface = Surface::Floor;
@@ -567,8 +634,8 @@ impl Invertebrate {
 
 /// Roll a brood size within the species' configured bounds.
 pub(super) fn roll_brood(def: &FishSpeciesDef, rng: &mut SmallRng) -> u16 {
-    let min = def.breeding.brood_size.min;
-    let max = def.breeding.brood_size.max.max(min);
+    let min = def.breeding.brood_min();
+    let max = def.breeding.brood_max();
     rng.random_range(min..=max)
 }
 
@@ -727,12 +794,18 @@ impl World {
 
     /// Buy a species, plant cutting, or hardscape decoration with Tank Points.
     pub fn buy(&mut self, species_id: &str) -> Result<(), String> {
+        self.acquire(species_id, true)
+    }
+
+    /// Add a species, plant cutting, or hardscape decoration to the tank,
+    /// paying its Tank Point price when `charge` is set (free build skips it).
+    pub fn acquire(&mut self, species_id: &str, charge: bool) -> Result<(), String> {
         if self.registry.species.get(species_id).is_none() {
             if self.registry.plants.get(species_id).is_some() {
-                return self.buy_plant(species_id);
+                return self.acquire_plant(species_id, charge);
             }
             if self.registry.decor.get(species_id).is_some() {
-                return self.buy_decoration(species_id);
+                return self.acquire_decoration(species_id, charge);
             }
         }
         let (price, class, name, max_population) = match self.registry.species.get(species_id) {
@@ -744,7 +817,7 @@ impl World {
             ),
             None => return Err(format!("unknown species `{species_id}`")),
         };
-        if self.tank_points + f64::EPSILON < f64::from(price) {
+        if charge && self.tank_points + f64::EPSILON < f64::from(price) {
             let msg = format!("need {price} TP for a {name}");
             self.notify(msg.clone());
             return Err(msg);
@@ -767,8 +840,12 @@ impl World {
             self.notify(msg.clone());
             return Err(msg);
         }
-        self.tank_points -= f64::from(price);
-        self.notify(format!("Bought a {name} for {price} TP"));
+        if charge {
+            self.tank_points -= f64::from(price);
+            self.notify(format!("Bought a {name} for {price} TP"));
+        } else {
+            self.notify(format!("Added a {name} (free build)"));
+        }
         Ok(())
     }
 
@@ -792,9 +869,11 @@ impl World {
         let tick_rate = self.tick_rate;
         let breeding_rate = self.config.breeding_rate;
         let water_quality = self.water_quality;
+        let chemistry = self.chemistry();
 
         let mut newborns: Vec<(String, f32, f32)> = Vec::new();
-        let mut laid_clutch = false;
+        let mut laid_clutch: Option<String> = None;
+        let phase = self.light_phase();
 
         for i in 0..self.invertebrates.len() {
             let Some(def) = self.registry.species.get(&self.invertebrates[i].species_id) else {
@@ -811,6 +890,8 @@ impl World {
                 &mut self.waste,
             );
 
+            let comfort =
+                comfort_stress(&def.stats, is_bottom_dweller(&def.movement), &chemistry).0;
             let event = self.invertebrates[i].step(
                 def,
                 dt,
@@ -818,15 +899,16 @@ impl World {
                 width,
                 water_rows,
                 water_quality,
+                comfort,
                 breeding_rate,
+                crate::sim::daylight::activity_level(def.movement.activity_cycle, phase),
                 &mut self.rng,
             );
 
             match event {
                 // A crowded tank has no room for babies.
-                InvEvent::SnailClutch { .. } | InvEvent::ShrimpBrood { .. }
-                    if self.tank_room() == 0 => {}
-                InvEvent::SnailClutch { eggs } => {
+                InvEvent::Clutch { .. } | InvEvent::Brood { .. } if self.tank_room() == 0 => {}
+                InvEvent::Clutch { eggs } => {
                     let x = clutch_column(&self.invertebrates[i], width);
                     let y = if rand_f32(&mut self.rng, 0.0, 1.0) < 0.5 {
                         0
@@ -842,9 +924,9 @@ impl World {
                         total_secs: SNAIL_EGG_INCUBATION_HOURS * 3600.0,
                         seed: self.invertebrates[i].seed,
                     });
-                    laid_clutch = true;
+                    laid_clutch = Some(def.name.clone());
                 }
-                InvEvent::ShrimpBrood { eggs } => {
+                InvEvent::Brood { eggs } => {
                     for _ in 0..eggs {
                         let dx = rand_f32(&mut self.rng, -1.5, 1.5);
                         newborns.push((
@@ -881,8 +963,8 @@ impl World {
             }
         }
 
-        if laid_clutch {
-            self.notify("A Mystery Snail laid an egg clutch");
+        if let Some(name) = laid_clutch {
+            self.notify(format!("A {name} laid an egg clutch"));
         }
 
         for (species_id, x, y) in newborns {
@@ -965,36 +1047,66 @@ impl World {
         self.plant_algae_suppression()
     }
 
-    /// Point each cleaner at the nearest thing worth eating.
+    /// Point each cleaner at the nearest thing worth eating: dropped food
+    /// it likes first, then the nearest algae it can reach (grazers) or
+    /// settled debris (scavengers).
     fn assign_invertebrate_targets(&mut self) {
+        let floor = self.water_rows().saturating_sub(1) as f32;
         for inv in &mut self.invertebrates {
             if !inv.is_alive() {
                 inv.target = None;
                 continue;
             }
-            inv.target = match inv.kind {
-                InvertebrateKind::Snail => self
-                    .algae
-                    .iter()
-                    .map(|a| (a, (a.x as f32 - inv.x).hypot(a.y as f32 - inv.y)))
-                    .filter(|&(_, d)| d <= 12.0)
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(a, _)| (a.x as f32, a.y as f32)),
-                InvertebrateKind::Shrimp => self
-                    .food
-                    .iter()
-                    .filter(|f| f.settled_secs.is_some())
-                    .map(|f| ((f.x, f.y), (f.x - inv.x).hypot(f.y - inv.y)))
-                    .chain(
-                        self.waste
-                            .iter()
-                            .filter(|w| w.settled_secs.is_some())
-                            .map(|w| ((w.x, w.y), (w.x - inv.x).hypot(w.y - inv.y))),
-                    )
-                    .filter(|&(_, d)| d <= 14.0)
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(p, _)| p),
+            let Some(def) = self.registry.species.get(&inv.species_id) else {
+                inv.target = None;
+                continue;
             };
+            let food = self
+                .food
+                .iter()
+                .filter(|f| f.settled_secs.is_some())
+                .filter(|f| appetite(def, f.kind, inv.hunger).is_some())
+                .map(|f| ((f.x, f.y), (f.x - inv.x).hypot(f.y - inv.y)))
+                .filter(|&(_, d)| d <= FOOD_SCENT_RADIUS)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(p, _)| p);
+            let climbs = inv.kind == InvertebrateKind::Snail && def.movement.climbs_glass();
+            let algae = def
+                .diet_profile
+                .grazes_tank_algae
+                .then(|| {
+                    self.algae
+                        .iter()
+                        // Non-climbers can only reach the bottom row.
+                        .filter(|a| climbs || a.y as f32 >= floor - 1.0)
+                        .map(|a| {
+                            (
+                                (a.x as f32, a.y as f32),
+                                (a.x as f32 - inv.x).hypot(a.y as f32 - inv.y),
+                            )
+                        })
+                        .filter(|&(_, d)| d <= 12.0)
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                })
+                .flatten();
+            let debris = def
+                .diet_profile
+                .scavenges_detritus
+                .then(|| {
+                    self.waste
+                        .iter()
+                        .filter(|w| w.settled_secs.is_some())
+                        .map(|w| ((w.x, w.y), (w.x - inv.x).hypot(w.y - inv.y)))
+                        .filter(|&(_, d)| d <= 14.0)
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                })
+                .flatten();
+            let scraps = algae
+                .into_iter()
+                .chain(debris)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(p, _)| p);
+            inv.target = food.or(scraps);
         }
     }
 
@@ -1090,48 +1202,45 @@ fn feed_invertebrate(
     def: &FishSpeciesDef,
     dt: f32,
     algae: &mut Vec<AlgaePatch>,
-    food: &mut Vec<FoodFlake>,
+    food: &mut Vec<FoodParticle>,
     waste: &mut Vec<Waste>,
 ) {
     if !inv.is_alive() || dt <= 0.0 {
         return;
     }
-    match inv.kind {
-        InvertebrateKind::Snail => {
-            if !def.diet.contains(&Food::Algae) {
-                return;
-            }
-            let Some(idx) = algae.iter().position(|a| {
-                (a.x as f32 - inv.x).abs() <= 1.0 && (a.y as f32 - inv.y).abs() <= 1.0
-            }) else {
-                return;
-            };
-            let grazed = (SNAIL_GRAZE_PER_SEC * dt).min(algae[idx].growth);
-            algae[idx].growth -= grazed;
-            inv.hunger = (inv.hunger - grazed * ALGAE_NUTRITION).max(0.0);
-            if algae[idx].growth <= 1e-3 {
-                algae.remove(idx);
-            }
+    // Dropped food it likes comes first.
+    if let Some((idx, fit)) = food.iter().enumerate().find_map(|(i, f)| {
+        let near = f.settled_secs.is_some() && (f.x - inv.x).hypot(f.y - inv.y) <= SHRIMP_EAT_REACH;
+        near.then(|| appetite(def, f.kind, inv.hunger))
+            .flatten()
+            .map(|fit| (i, fit))
+    }) {
+        inv.eat(&mut food[idx], fit);
+        if food[idx].bites == 0 {
+            food.remove(idx);
         }
-        InvertebrateKind::Shrimp => {
-            if def.diet.contains(&Food::Flakes)
-                && let Some(idx) = food.iter().position(|f| {
-                    f.settled_secs.is_some() && (f.x - inv.x).hypot(f.y - inv.y) <= SHRIMP_EAT_REACH
-                })
-            {
-                food.remove(idx);
-                inv.hunger = (inv.hunger - FLAKE_NUTRITION).max(0.0);
-                return;
-            }
-            if def.diet.contains(&Food::Waste)
-                && let Some(idx) = waste.iter().position(|w| {
-                    w.settled_secs.is_some() && (w.x - inv.x).hypot(w.y - inv.y) <= SHRIMP_EAT_REACH
-                })
-            {
-                waste.remove(idx);
-                inv.hunger = (inv.hunger - WASTE_NUTRITION).max(0.0);
-            }
+        return;
+    }
+    if let Some(fit) = def.diet_profile.grazing_fit()
+        && let Some(idx) = algae
+            .iter()
+            .position(|a| (a.x as f32 - inv.x).abs() <= 1.0 && (a.y as f32 - inv.y).abs() <= 1.0)
+    {
+        let grazed = (GRAZE_PER_SEC * dt).min(algae[idx].growth);
+        algae[idx].growth -= grazed;
+        inv.hunger = (inv.hunger - meal_value(grazed * ALGAE_NUTRITION, fit)).max(0.0);
+        if algae[idx].growth <= 1e-3 {
+            algae.remove(idx);
         }
+        return;
+    }
+    if def.diet_profile.scavenges_detritus
+        && let Some(idx) = waste.iter().position(|w| {
+            w.settled_secs.is_some() && (w.x - inv.x).hypot(w.y - inv.y) <= SHRIMP_EAT_REACH
+        })
+    {
+        waste.remove(idx);
+        inv.hunger = (inv.hunger - WASTE_NUTRITION).max(0.0);
     }
 }
 
@@ -1258,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn shrimp_eat_settled_flakes_and_waste() {
+    fn shrimp_eat_settled_wafers_and_waste() {
         let mut world = world(7);
         world.invertebrates.clear();
         let id = world
@@ -1266,13 +1375,9 @@ mod tests {
             .unwrap();
         let inv = world.invertebrates.iter().find(|i| i.id == id).unwrap();
         let (x, y) = (inv.x, inv.y);
-        world.food.push(FoodFlake {
-            x,
-            y,
-            glyph: '.',
-            drift_phase: 0.0,
-            settled_secs: Some(10.0),
-        });
+        let mut wafer = FoodParticle::new(crate::content::FoodKind::Wafers, x, y, &mut world.rng);
+        wafer.settled_secs = Some(10.0);
+        world.food.push(wafer);
         world.waste.push(Waste {
             x,
             y,
@@ -1281,7 +1386,7 @@ mod tests {
         for _ in 0..400 {
             world.step();
         }
-        assert!(world.food.is_empty(), "shrimp never ate the flake");
+        assert!(world.food.is_empty(), "shrimp never ate the wafer");
         assert!(world.waste.is_empty(), "shrimp never ate the waste");
     }
 
@@ -1490,5 +1595,96 @@ mod tests {
                 assert!(a.growth.is_finite() && (0.0..=1.0).contains(&a.growth));
             }
         }
+    }
+
+    #[test]
+    fn snails_eat_veggie_wafers_but_shrimp_wait_to_be_hungry_for_flakes() {
+        let tests_world = world;
+        let mut world = tests_world(23);
+        world.invertebrates.clear();
+        world.algae.clear();
+        let id = world
+            .spawn_invertebrate("mystery_snail", LifeStage::Adult)
+            .unwrap();
+        let floor = (world.water_rows() - 1) as f32;
+        let snail = world.invertebrates.iter_mut().find(|i| i.id == id).unwrap();
+        snail.surface = Surface::Floor;
+        snail.y = floor;
+        snail.hunger = 50.0;
+        let (x, y) = (snail.x, snail.y);
+        let mut veggie = FoodParticle::new(crate::content::FoodKind::Veggie, x, y, &mut world.rng);
+        veggie.settled_secs = Some(5.0);
+        world.food.push(veggie);
+        for _ in 0..20 {
+            world.step();
+        }
+        assert!(world.food.is_empty(), "the snail never finished the wafer");
+        let snail = world.invertebrates.iter().find(|i| i.id == id).unwrap();
+        assert!(snail.hunger < 40.0, "snail hunger {}", snail.hunger);
+
+        // A well-fed shrimp leaves a flake it only tolerates.
+        let mut world = tests_world(24);
+        world.invertebrates.clear();
+        world.fish.clear();
+        let id = world
+            .spawn_invertebrate("cherry_shrimp", LifeStage::Adult)
+            .unwrap();
+        let shrimp = world.invertebrates.iter_mut().find(|i| i.id == id).unwrap();
+        shrimp.hunger = 10.0;
+        let (x, y) = (shrimp.x, shrimp.y);
+        let mut flake = FoodParticle::new(crate::content::FoodKind::Flakes, x, y, &mut world.rng);
+        flake.settled_secs = Some(5.0);
+        world.food.push(flake);
+        for _ in 0..20 {
+            world.step();
+        }
+        assert_eq!(world.food.len(), 1, "a sated shrimp ate a flake");
+    }
+
+    #[test]
+    fn invertebrate_traits_come_from_data_not_ids() {
+        // A crawling, non-climbing, livebearing scavenger with no algae diet.
+        let config = SimulationConfig {
+            breeding_rate: 100.0,
+            simulation_speed: 20.0,
+            ..Default::default()
+        };
+        let mut world = fresh_world(config);
+        world.invertebrates.clear();
+        world.egg_clutches.clear();
+        let mut def = world.registry.species.get("mystery_snail").unwrap().clone();
+        def.id = "rabbit_snail".into();
+        def.movement.preferred_zones = vec![crate::content::SwimZone::Bottom];
+        def.diet_profile.grazes_tank_algae = false;
+        def.diet_profile.scavenges_detritus = true;
+        def.diet_profile.staple_foods = vec![crate::content::DietFood::SinkingWafers];
+        def.breeding.reproduction_mode = ReproductionMode::Livebearer;
+        def.breeding.brood_size = [1, 2];
+        assert!(crate::content::Validate::problems(&def).is_empty());
+        world.registry.species.insert_for_test(def);
+        world
+            .spawn_invertebrate("rabbit_snail", LifeStage::Adult)
+            .unwrap();
+        world.invertebrates[0].hunger = 0.0;
+        let mut on_glass = false;
+        let before = world.invertebrates.len();
+        for _ in 0..20_000 {
+            world.step();
+            on_glass |= world
+                .invertebrates
+                .iter()
+                .any(|i| i.surface != Surface::Floor);
+            if world.invertebrates.len() > before {
+                break;
+            }
+        }
+        assert!(!on_glass, "a snail without `glass_wall` stays on the floor");
+        assert!(world.egg_clutches.is_empty(), "livebearers lay no clutch");
+        assert!(world.invertebrates.len() > before, "no young were born");
+        assert_eq!(
+            world.invertebrates[0].kind,
+            InvertebrateKind::Snail,
+            "a non-hopping invertebrate crawls"
+        );
     }
 }

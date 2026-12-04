@@ -6,8 +6,12 @@ use rand::RngExt;
 use rand::rngs::SmallRng;
 use serde::{Deserialize, Serialize};
 
-use crate::content::{FishSpeciesDef, MovementStyle, SpeciesStats, Zone};
+use crate::content::{
+    FishSpeciesDef, LocomotionStyle, PredationStyle, SocialMode, SpeciesStats, SwimZone,
+};
+use crate::sim::chemistry::{STRESS_HARMFUL, diet_stress, relax_stress, stress_drain_per_hour};
 use crate::sim::config::SimulationConfig;
+use crate::sim::nutrition::{DEFAULT_VARIETY, DietLog};
 
 /// Horizontal direction a fish is facing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +102,59 @@ pub enum Activity {
     Hunting { prey: CreatureRef, secs: f32 },
     /// A vulnerable fry darting into cover from a nearby hunter.
     Sheltering,
+    /// Settled on the substrate, a flat rock or a low leaf, often beside
+    /// others of its kind. `left` counts down in sim seconds.
+    Resting { left: f32 },
+    /// Patrolling the floor nose-down, sifting the substrate for food.
+    Sifting { left: f32 },
+    /// Darting to the surface for a gulp of air (`rising`), then back down.
+    AirGulp { rising: bool, left: f32 },
+    /// Frantic vertical swimming against one side of the glass.
+    GlassSurfing { left: f32, right_wall: bool },
+    /// Tucked into tall plants or driftwood after a fright.
+    Hiding { left: f32 },
+    /// A brief, harmless chase of a schoolmate.
+    Sparring { rival: u64, left: f32 },
+    /// A parent hovering by its clutch or fry, fanning the eggs.
+    GuardingNest,
+    /// Chasing a tankmate off its nest or claimed territory.
+    Territorial { intruder: u64, left: f32 },
+    /// Rasping algae off the glass, a rock or the gravel.
+    Grazing { left: f32 },
+    /// Going after a long-finned tankmate's fins.
+    FinNipping { victim: u64, left: f32 },
+}
+
+impl Activity {
+    /// Low-priority everyday behaviour that anything more pressing (food,
+    /// a mate, prey, a fright) may interrupt.
+    pub fn is_routine(self) -> bool {
+        matches!(
+            self,
+            Self::Idle | Self::Resting { .. } | Self::Sifting { .. } | Self::Grazing { .. }
+        )
+    }
+
+    /// Busy with eggs or fry.
+    pub fn is_parenting(self) -> bool {
+        matches!(self, Self::GuardingNest | Self::Territorial { .. })
+    }
+}
+
+/// What a fish's own kind nearby are doing, gathered by the world each tick
+/// so schooling and shoaling fish can steer with their group.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Flock {
+    /// Same-species neighbours in range.
+    pub neighbors: u8,
+    /// Their mean position.
+    pub center: (f32, f32),
+    /// Their mean velocity.
+    pub heading: (f32, f32),
+    /// A push away from any neighbour that is too close.
+    pub separation: (f32, f32),
+    /// Where a bonded mate is, if it is alive.
+    pub mate: Option<(f32, f32)>,
 }
 
 /// Axis-aligned obstacle in tank coordinates (e.g. a placed decoration)
@@ -117,6 +174,12 @@ pub const STARVATION_GRACE_SECS: f32 = 300.0;
 /// Expected sickness onsets per hour for an at-risk fish with zero resistance
 /// at `sickness_chance = 1.0`.
 const SICKNESS_ONSET_PER_HOUR: f32 = 6.0;
+/// At [`STRESS_HARMFUL`] stress, the fraction of the full sickness risk a
+/// fish runs from stress alone...
+const STRESS_SICKNESS_FLOOR: f32 = 0.15;
+/// ...rising to this fraction at 100 stress: stress alone is never quite as
+/// dangerous as foul water.
+const STRESS_SICKNESS_CEILING: f32 = 0.6;
 /// Severity a new illness starts at.
 const SICKNESS_INITIAL_SEVERITY: f32 = 0.3;
 /// Seconds for an untreated, still-at-risk illness to go from 0 to full severity.
@@ -138,8 +201,49 @@ const HUNT_SPEED_SCALE: f32 = 1.8;
 const SHELTER_SPEED_SCALE: f32 = 1.0;
 /// Speed multiplier for the slow courtship dance.
 const COURT_SPEED_SCALE: f32 = 0.7;
+/// An ambush predator creeps up on prey at this fraction of its cruise...
+const STALK_SPEED_SCALE: f32 = 0.6;
+/// ...until it is this close, then strikes at a burst.
+pub const AMBUSH_STRIKE_RANGE: f32 = 4.5;
+/// The burst of an ambush strike.
+const STRIKE_SPEED_SCALE: f32 = 2.4;
+/// Dashing up for air and back down.
+const AIR_GULP_SPEED_SCALE: f32 = 2.4;
+/// Frantic glass surfing.
+const GLASS_SURF_SPEED_SCALE: f32 = 2.0;
+/// A sparring chase.
+const SPAR_SPEED_SCALE: f32 = 1.9;
+/// Chasing an intruder off the nest.
+const TERRITORIAL_SPEED_SCALE: f32 = 2.0;
+/// Slow nose-down patrol along the substrate.
+const SIFT_SPEED_SCALE: f32 = 0.45;
+/// Hovering over a clutch.
+const GUARD_SPEED_SCALE: f32 = 0.45;
+/// At full stress a fish swims this much slower (lethargy).
+const LETHARGY_MAX_SLOWDOWN: f32 = 0.5;
+/// How strongly a tight schooler matches its neighbours' heading and closes
+/// on their centre (`schooling`)...
+const SCHOOL_ALIGN: f32 = 0.75;
+const SCHOOL_COHESION: f32 = 0.55;
+/// ...and a loose shoaler (`shoaling`).
+const SHOAL_ALIGN: f32 = 0.2;
+const SHOAL_COHESION: f32 = 0.3;
+/// A bonded pair keeps within about this many cells of each other.
+const MATE_LEASH: f32 = 4.0;
 /// How fast a corpse floats toward the surface, in cells per second.
 const CORPSE_RISE_SPEED: f32 = 0.6;
+/// Rasping algae, nose to the glass.
+const GRAZE_SPEED_SCALE: f32 = 0.35;
+/// Darting in for a nip.
+const NIP_SPEED_SCALE: f32 = 2.0;
+/// A sleepy fish cruises at this fraction of its normal pace...
+const DROWSY_SPEED_SCALE: f32 = 0.45;
+/// Fin damage healed per hour.
+pub const FIN_HEAL_PER_HOUR: f32 = 12.0;
+/// Target stress per point of fin damage...
+const FIN_DAMAGE_STRESS: f32 = 0.45;
+/// ...and health lost per hour at full fin damage.
+const FIN_DAMAGE_DRAIN_PER_HOUR: f32 = 3.0;
 
 /// An illness. Untreated it worsens while conditions stay poor and drains health.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -200,8 +304,50 @@ pub struct StepContext<'a> {
     pub config: &'a SimulationConfig,
     pub obstacles: &'a [Obstacle],
     /// Stress-reduction fraction (`0.0..=1.0`) from a nearby rock cave or
-    /// hollow shelter for shy fish (`behavior.hides`).
+    /// hollow shelter for shy fish (`movement.shyness`).
     pub stress_reduction: f32,
+    /// How far the water's temperature, pH, ammonia and nitrate sit from
+    /// what this fish's species prefers, as a target stress (0–100). See
+    /// [`crate::sim::chemistry::comfort_stress`].
+    pub comfort_stress: f32,
+    /// Its own kind nearby, for schooling and shoaling.
+    pub flock: Flock,
+    /// Extra target stress from being kept with too few of its own kind
+    /// (see `social.min_comfort_group_size`).
+    pub social_stress: f32,
+    /// How awake its species is under the current lighting, `0.0..=1.0`
+    /// (see [`crate::sim::daylight`]).
+    pub activity_level: f32,
+    /// Rock, driftwood and slate spots, for species that like to be on
+    /// hardscape (`preferred_zones = ["hardscape_surface"]`).
+    pub hardscape_spots: &'a [(f32, f32)],
+}
+
+impl<'a> StepContext<'a> {
+    /// A context with no obstacles, company, shelter or stressors: calm,
+    /// wide-awake conditions. Override fields as needed.
+    pub fn new(
+        tick_rate: u32,
+        width: u16,
+        water_rows: u16,
+        water_quality: f32,
+        config: &'a SimulationConfig,
+    ) -> Self {
+        Self {
+            tick_rate,
+            width,
+            water_rows,
+            water_quality,
+            config,
+            obstacles: &[],
+            stress_reduction: 0.0,
+            comfort_stress: 0.0,
+            flock: Flock::default(),
+            social_stress: 0.0,
+            activity_level: 1.0,
+            hardscape_spots: &[],
+        }
+    }
 }
 
 /// A single swimming fish in the tank.
@@ -254,6 +400,41 @@ pub struct Fish {
     pub activity: Activity,
     /// Where [`Self::activity`] wants the fish to go; set by the world each tick.
     pub activity_target: Option<(f32, f32)>,
+    /// Stress on a `0.0..=100.0` scale, drifting toward how uncomfortable
+    /// the water and its diet make it. Above
+    /// [`crate::sim::chemistry::STRESS_HARMFUL`] it wears down health and
+    /// risks illness.
+    #[serde(default)]
+    pub stress: f32,
+    /// How well-rounded its recent diet has been, `0.0..=100.0`. See
+    /// [`crate::sim::nutrition`].
+    #[serde(default = "default_variety")]
+    pub nutrition_variety: f32,
+    /// What it has eaten lately.
+    #[serde(default)]
+    pub diet: DietLog,
+    /// Ticks of development lost to a poor diet. A growing fish matures as
+    /// if this much younger.
+    #[serde(default)]
+    pub growth_lag_ticks: f64,
+    /// A pair-bonding fish's lifelong mate.
+    #[serde(default)]
+    pub mate: Option<u64>,
+    /// Clutches this fish has laid. A pair with none before is inexperienced
+    /// and may eat its first clutch if stressed.
+    #[serde(default)]
+    pub clutches_laid: u32,
+    /// Sim seconds before it starts another everyday behaviour (resting,
+    /// sifting, a gulp of air, sparring, glass surfing).
+    #[serde(default)]
+    pub behavior_cooldown: f32,
+    /// Torn fins from fin-nippers, `0.0..=100.0`. Heals over time; while
+    /// torn the fish is stressed and slowly loses health.
+    #[serde(default)]
+    pub fin_damage: f32,
+    /// The patch a territorial fish has claimed.
+    #[serde(default)]
+    pub territory: Option<(f32, f32)>,
     wander_target: (f32, f32),
     wander_timer: f32,
     bob_phase: f32,
@@ -281,7 +462,8 @@ impl Fish {
     ) -> Self {
         let (min_x, max_x, min_y, max_y) =
             valid_bounds(width, water_rows, Some(species), life_stage);
-        let (pref_min_y, pref_max_y) = preferred_y_range(&species.movement.zones, min_y, max_y);
+        let (pref_min_y, pref_max_y) =
+            preferred_y_range(&species.movement.preferred_zones, min_y, max_y);
 
         let x = random_in_range(rng, min_x, max_x);
         let y = random_in_range(rng, pref_min_y, pref_max_y);
@@ -323,12 +505,21 @@ impl Fish {
             hunt_cooldown: 0.0,
             activity: Activity::Idle,
             activity_target: None,
+            stress: 0.0,
+            nutrition_variety: DEFAULT_VARIETY,
+            diet: DietLog::default(),
+            growth_lag_ticks: 0.0,
+            mate: None,
+            clutches_laid: 0,
+            behavior_cooldown: rng.random_range(0.0..=30.0),
+            fin_damage: 0.0,
+            territory: None,
             wander_target: (x, y),
             wander_timer: 0.0,
             bob_phase: rng.random_range(0.0..TAU),
             dart_phase: rng.random_range(0.0..TAU),
         };
-        fish.pick_wander_target(species, width, water_rows, rng);
+        fish.pick_wander_target(species, width, water_rows, &[], rng);
         fish
     }
 
@@ -404,11 +595,31 @@ impl Fish {
     }
 
     /// Age by `ticks` ticks, moving on to a later life stage when due.
+    ///
+    /// A poorly fed fry or juvenile develops more slowly (see
+    /// [`Self::growth_rate`]), so it reaches adulthood later; old age comes
+    /// on schedule regardless.
     pub(super) fn grow_older(&mut self, ticks: u64, tick_rate: u32, species: &FishSpeciesDef) {
         self.age_ticks = self.age_ticks.saturating_add(ticks);
-        let stage_from_age = LifeStage::from_age(self.age_ticks, tick_rate, &species.stats);
-        if stage_from_age > self.life_stage {
-            self.life_stage = stage_from_age;
+        if self.life_stage < LifeStage::Adult {
+            let lag = ticks as f64 * f64::from(1.0 - self.growth_rate());
+            if lag.is_finite() && lag > 0.0 {
+                self.growth_lag_ticks = (self.growth_lag_ticks + lag).min(self.age_ticks as f64);
+            }
+        }
+        let developed = self
+            .age_ticks
+            .saturating_sub(self.growth_lag_ticks.max(0.0) as u64);
+        let by_age = LifeStage::from_age(self.age_ticks, tick_rate, &species.stats);
+        let by_development =
+            LifeStage::from_age(developed, tick_rate, &species.stats).min(LifeStage::Adult);
+        let stage = if by_age == LifeStage::Elder {
+            LifeStage::Elder
+        } else {
+            by_development
+        };
+        if stage > self.life_stage {
+            self.life_stage = stage;
         }
     }
 
@@ -434,20 +645,44 @@ impl Fish {
             self.starving_secs = 0.0;
         }
 
+        // Diet: fade the log of recent meals and update nutrition variety.
+        self.digest(hours);
+
+        // Shy fish calm down in a cave or hollow.
+        let shelter_scale = if species.movement.shyness > 0.0 {
+            1.0 - ctx.stress_reduction.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let resistance_scale = 1.0 - species.stats.sickness_resistance.clamp(0.0, 1.0) * 0.5;
+
+        // Torn fins heal slowly.
+        self.fin_damage = (self.fin_damage - FIN_HEAL_PER_HOUR * hours).clamp(0.0, 100.0);
+
+        // Stress drifts toward how uncomfortable the water, diet, company
+        // and any torn fins make it.
+        let target = (ctx.comfort_stress
+            + diet_stress(self.nutrition_variety)
+            + ctx.social_stress.max(0.0)
+            + self.fin_damage * FIN_DAMAGE_STRESS)
+            * shelter_scale;
+        self.stress = relax_stress(self.stress, target, hours);
+
         let stressed = ctx.water_quality < species.stats.min_water_quality || self.hunger >= 95.0;
         if stressed {
-            let shelter_scale = if species.behavior.hides {
-                1.0 - ctx.stress_reduction.clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let health_loss = 2.0
-                * (1.0 - species.stats.sickness_resistance * 0.5)
-                * shelter_scale
-                * hours
-                * pace.stress;
+            let health_loss = 2.0 * resistance_scale * shelter_scale * hours * pace.stress;
             self.health = (self.health - health_loss).clamp(0.0, 100.0);
-        } else if self.health > 0.0
+        }
+        // Lasting stress, a poor diet and torn fins each wear a fish down.
+        let wear = (stress_drain_per_hour(self.stress) * resistance_scale
+            + self.poor_diet_drain_per_hour()
+            + FIN_DAMAGE_DRAIN_PER_HOUR * self.fin_damage / 100.0)
+            * hours
+            * pace.stress;
+        if wear > 0.0 {
+            self.health = (self.health - wear).clamp(0.0, 100.0);
+        } else if !stressed
+            && self.health > 0.0
             && self.health < 100.0
             && self.hunger < 60.0
             && self.sickness.is_none()
@@ -456,11 +691,40 @@ impl Fish {
         }
     }
 
+    /// How much of the full sickness risk this fish runs right now
+    /// (`0.0` = none): all of it in foul water or when starving, and a
+    /// growing share as stress climbs past [`STRESS_HARMFUL`].
+    pub fn sickness_risk(&self, ctx: &StepContext<'_>) -> f32 {
+        if ctx.water_quality < SICKNESS_WATER_THRESHOLD
+            || self.starving_secs >= STARVATION_GRACE_SECS
+        {
+            1.0
+        } else if self.stress > STRESS_HARMFUL {
+            let over = (self.stress - STRESS_HARMFUL) / (100.0 - STRESS_HARMFUL);
+            STRESS_SICKNESS_FLOOR
+                + (STRESS_SICKNESS_CEILING - STRESS_SICKNESS_FLOOR) * over.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
     /// Run down the kin-grace, breeding and hunting timers by `dt` sim seconds.
     pub(super) fn count_down(&mut self, dt: f32) {
         self.kin_grace_secs = (self.kin_grace_secs - dt).max(0.0);
         self.breed_cooldown = (self.breed_cooldown - dt).max(0.0);
         self.hunt_cooldown = (self.hunt_cooldown - dt).max(0.0);
+        self.behavior_cooldown = (self.behavior_cooldown - dt).max(0.0);
+    }
+
+    /// How much a stressed fish slows down, `1.0` when it isn't.
+    pub fn lethargy_scale(&self) -> f32 {
+        let over = (self.stress - STRESS_HARMFUL).max(0.0) / (100.0 - STRESS_HARMFUL);
+        1.0 - LETHARGY_MAX_SLOWDOWN * over.clamp(0.0, 1.0)
+    }
+
+    /// Whether it is visibly sluggish from stress.
+    pub fn is_lethargic(&self) -> bool {
+        self.is_alive() && self.stress > STRESS_HARMFUL
     }
 
     /// Roll for, worsen, or heal an illness, applying its health drain.
@@ -472,13 +736,15 @@ impl Fish {
         rng: &mut SmallRng,
     ) {
         let hours = dt / 3600.0;
-        let at_risk = ctx.water_quality < SICKNESS_WATER_THRESHOLD
-            || self.starving_secs >= STARVATION_GRACE_SECS;
+        let risk = self.sickness_risk(ctx);
+        let at_risk = risk > 0.0;
         match &mut self.sickness {
             None if at_risk => {
                 let resistance = species.stats.sickness_resistance.clamp(0.0, 1.0);
-                let rate =
-                    SICKNESS_ONSET_PER_HOUR * (1.0 - resistance) * ctx.config.sickness_chance;
+                let rate = SICKNESS_ONSET_PER_HOUR
+                    * (1.0 - resistance)
+                    * ctx.config.sickness_chance
+                    * risk;
                 let p = (1.0 - (-rate * hours).exp()).clamp(0.0, 1.0);
                 if p > 0.0 && rng.random_bool(p as f64) {
                     self.sickness = Some(Sickness {
@@ -588,25 +854,15 @@ impl Fish {
         let dy = self.wander_target.1 - self.y;
         let dist_sq = dx * dx + dy * dy;
         if self.wander_timer <= 0.0 || dist_sq < 4.0 {
-            self.pick_wander_target(species, ctx.width, ctx.water_rows, rng);
+            self.pick_wander_target(species, ctx.width, ctx.water_rows, ctx.hardscape_spots, rng);
         }
 
         let mut cruise = self.effective_cruise_speed(species, dt);
+        let style = species.movement.locomotion_style;
         // Food wins over any activity target; the world clears it when a
         // fleeing fry should ignore food.
         let goal = self.forage_target.or(self.activity_target);
         let foraging = goal.is_some();
-        cruise *= match (self.forage_target, self.activity) {
-            (Some(_), _) => FORAGE_SPEED_SCALE,
-            (None, Activity::Hunting { .. }) if foraging => HUNT_SPEED_SCALE,
-            (None, Activity::Sheltering) if foraging => SHELTER_SPEED_SCALE,
-            (None, Activity::Courting { .. }) if foraging => COURT_SPEED_SCALE,
-            _ => 1.0,
-        };
-        let severity = self.sickness.map_or(0.0, |s| s.severity);
-        if self.sickness.is_some() {
-            cruise *= SICK_SPEED_SCALE;
-        }
 
         // 1. Steer toward food or the activity target if there is one,
         //    otherwise toward the wander target (biased into the species'
@@ -618,11 +874,34 @@ impl Fish {
         let to_x = target.0 - self.x;
         let to_y = target.1 - self.y;
         let dist = (to_x * to_x + to_y * to_y).sqrt().max(0.001);
+
+        if foraging {
+            cruise *= self.activity_speed_scale(species, dist);
+        } else {
+            // A drowsy fish (out of its active hours) potters about slowly.
+            let awake = ctx.activity_level.clamp(0.0, 1.0);
+            cruise *= DROWSY_SPEED_SCALE + (1.0 - DROWSY_SPEED_SCALE) * awake;
+        }
+        let severity = self.sickness.map_or(0.0, |s| s.severity);
+        if self.sickness.is_some() {
+            cruise *= SICK_SPEED_SCALE;
+        }
+        cruise *= self.lethargy_scale();
+
         // Slow down on final approach so a forager doesn't overshoot its
-        // food. A hunter strikes at full speed instead.
-        let hunting =
-            self.forage_target.is_none() && matches!(self.activity, Activity::Hunting { .. });
-        let approach = if foraging && !hunting {
+        // food. A hunter strikes, and a frantic or chasing fish dashes, at
+        // full speed instead.
+        let dashing = self.forage_target.is_none()
+            && matches!(
+                self.activity,
+                Activity::Hunting { .. }
+                    | Activity::AirGulp { .. }
+                    | Activity::GlassSurfing { .. }
+                    | Activity::Sparring { .. }
+                    | Activity::Territorial { .. }
+                    | Activity::FinNipping { .. }
+            );
+        let approach = if foraging && !dashing {
             (dist / 2.0).clamp(0.3, 1.0)
         } else {
             1.0
@@ -631,6 +910,14 @@ impl Fish {
         let mut desired_vx = (to_x / dist) * cruise * approach;
         let mut desired_vy = (to_y / dist) * cruise * vertical_scale * approach;
 
+        // Schooling and shoaling: while just cruising, blend in the group's
+        // heading, close on its centre and keep a little personal space.
+        if !foraging {
+            let (dvx, dvy) = self.flocking(species, &ctx.flock, cruise);
+            desired_vx = desired_vx * self.flock_keep(species, &ctx.flock) + dvx;
+            desired_vy = desired_vy * self.flock_keep(species, &ctx.flock) + dvy;
+        }
+
         // Sick fish swim sluggishly and erratically.
         if severity > 0.0 {
             let jitter = cruise.max(0.5) * (0.8 + 1.2 * severity);
@@ -638,17 +925,13 @@ impl Fish {
             desired_vy += rng.random_range(-1.0..=1.0) * jitter * 0.6;
         }
 
-        // 2. Gentle sinusoidal vertical bobbing.
-        self.bob_phase = (self.bob_phase + dt * bob_frequency(species.movement.style)) % TAU;
+        // 2. Gentle sinusoidal vertical bobbing (a wriggle for undulating
+        //    swimmers).
+        let gait = Gait::of(style);
+        self.bob_phase = (self.bob_phase + dt * gait.bob_frequency) % TAU;
         let bob_amp = match self.life_stage {
             LifeStage::Fry => 0.18,
-            _ => match species.movement.style {
-                MovementStyle::Crawl => 0.05,
-                MovementStyle::Glide => 0.30,
-                MovementStyle::Dart => 0.25,
-                MovementStyle::Swim => 0.32,
-                MovementStyle::Hover => 0.28,
-            },
+            _ => gait.bob_amplitude,
         };
         desired_vy += self.bob_phase.sin() * bob_amp;
 
@@ -657,7 +940,12 @@ impl Fish {
         let margin_y = (span_y * 0.22).clamp(0.5, 2.5);
         let wall_strength = cruise.max(1.0) * 1.6;
 
-        if span_x > 0.0 {
+        // Grazing the glass and glass surfing mean going right up to it.
+        let wall_bound = matches!(
+            self.activity,
+            Activity::Grazing { .. } | Activity::GlassSurfing { .. }
+        ) && self.forage_target.is_none();
+        if span_x > 0.0 && !wall_bound {
             if self.x < min_x + margin_x {
                 let t = ((min_x + margin_x - self.x) / margin_x).clamp(0.0, 1.0);
                 desired_vx += wall_strength * t * t;
@@ -682,13 +970,7 @@ impl Fish {
         desired_vy += avoid_y;
 
         // 5. Horizontal & vertical velocity damping so turns are smooth, never snapping.
-        let (turn_rate_x, turn_rate_y) = match species.movement.style {
-            MovementStyle::Glide => (1.5, 1.8),
-            MovementStyle::Swim => (2.3, 2.5),
-            MovementStyle::Dart => (3.0, 2.8),
-            MovementStyle::Hover => (2.0, 2.2),
-            MovementStyle::Crawl => (2.5, 2.5),
-        };
+        let (turn_rate_x, turn_rate_y) = gait.turn_rates;
         let alpha_x = 1.0 - (-turn_rate_x * dt).exp();
         let alpha_y = 1.0 - (-turn_rate_y * dt).exp();
 
@@ -738,18 +1020,103 @@ impl Fish {
         }
     }
 
+    /// Speed multiplier for chasing the current goal, `dist` cells away.
+    fn activity_speed_scale(&self, species: &FishSpeciesDef, dist: f32) -> f32 {
+        if self.forage_target.is_some() {
+            return FORAGE_SPEED_SCALE;
+        }
+        match self.activity {
+            // An ambush predator creeps close, then strikes.
+            Activity::Hunting { .. }
+                if species.predation.predation_style == PredationStyle::AmbushPiscivore =>
+            {
+                if dist > AMBUSH_STRIKE_RANGE {
+                    STALK_SPEED_SCALE
+                } else {
+                    STRIKE_SPEED_SCALE
+                }
+            }
+            Activity::Hunting { .. } => HUNT_SPEED_SCALE,
+            Activity::Sheltering => SHELTER_SPEED_SCALE,
+            Activity::Courting { .. } => COURT_SPEED_SCALE,
+            // Settle gently once there.
+            Activity::Resting { .. } => (dist / 3.0).clamp(0.1, 0.7),
+            Activity::Sifting { .. } => SIFT_SPEED_SCALE,
+            Activity::AirGulp { .. } => AIR_GULP_SPEED_SCALE,
+            Activity::GlassSurfing { .. } => GLASS_SURF_SPEED_SCALE,
+            // Bolt for cover, then hold still in it.
+            Activity::Hiding { .. } => (dist / 2.0).clamp(0.15, 1.5),
+            Activity::Sparring { .. } => SPAR_SPEED_SCALE,
+            Activity::GuardingNest => GUARD_SPEED_SCALE,
+            Activity::Territorial { .. } => TERRITORIAL_SPEED_SCALE,
+            // Creep up to the algae, then hold still and rasp.
+            Activity::Grazing { .. } => (dist / 2.0).clamp(GRAZE_SPEED_SCALE * 0.3, 1.0),
+            Activity::FinNipping { .. } => NIP_SPEED_SCALE,
+            Activity::Idle => 1.0,
+        }
+    }
+
+    /// The share of its own wander steering a flocking fish keeps.
+    fn flock_keep(&self, species: &FishSpeciesDef, flock: &Flock) -> f32 {
+        if flock.neighbors == 0 {
+            return 1.0;
+        }
+        match species.social.social_mode {
+            SocialMode::TightSchool => 1.0 - SCHOOL_ALIGN,
+            SocialMode::LooseGroup => 1.0 - SHOAL_ALIGN,
+            _ => 1.0,
+        }
+    }
+
+    /// Extra steering toward a school, shoal or bonded mate.
+    fn flocking(&self, species: &FishSpeciesDef, flock: &Flock, cruise: f32) -> (f32, f32) {
+        let mut out = (0.0, 0.0);
+        let toward = |(tx, ty): (f32, f32), weight: f32, leash: f32| {
+            let (dx, dy) = (tx - self.x, ty - self.y);
+            let d = dx.hypot(dy);
+            if d <= 0.001 {
+                return (0.0, 0.0);
+            }
+            let pull = weight * cruise * ((d - leash) / leash).clamp(0.0, 1.0);
+            (dx / d * pull, dy / d * pull)
+        };
+        if flock.neighbors > 0 {
+            let (align, cohesion, leash) = match species.social.social_mode {
+                SocialMode::TightSchool => (SCHOOL_ALIGN, SCHOOL_COHESION, 1.5),
+                SocialMode::LooseGroup => (SHOAL_ALIGN, SHOAL_COHESION, 3.0),
+                _ => (0.0, 0.0, 1.0),
+            };
+            let (cx, cy) = toward(flock.center, cohesion, leash);
+            out.0 += flock.heading.0 * align + cx + flock.separation.0;
+            out.1 += flock.heading.1 * align + cy + flock.separation.1;
+        }
+        if let Some(mate) = flock.mate {
+            let (mx, my) = toward(mate, 0.5, MATE_LEASH);
+            out.0 += mx;
+            out.1 += my;
+        }
+        out
+    }
+
     fn effective_cruise_speed(&mut self, species: &FishSpeciesDef, dt: f32) -> f32 {
         let base = species.movement.speed * self.life_stage.speed_scale();
-        match species.movement.style {
-            MovementStyle::Dart => {
-                // Smooth burst-and-coast cadence.
+        match species.movement.locomotion_style {
+            LocomotionStyle::DartAndHover => {
+                // A burst, a coast, then a brief near-stationary hover.
                 self.dart_phase = (self.dart_phase + dt * 1.35) % TAU;
                 let wave = 0.5 + 0.5 * self.dart_phase.sin();
-                base * (0.55 + 0.65 * wave * wave)
+                base * (0.3 + 0.9 * wave * wave)
             }
-            MovementStyle::Hover => {
-                self.dart_phase = (self.dart_phase + dt * 0.9) % TAU;
-                base * (0.65 + 0.35 * self.dart_phase.sin().abs())
+            LocomotionStyle::BottomHop => {
+                // Short hops along the floor with pauses between.
+                self.dart_phase = (self.dart_phase + dt * 2.4) % TAU;
+                let wave = (0.5 + 0.5 * self.dart_phase.sin()).powi(3);
+                base * (0.15 + 1.3 * wave)
+            }
+            LocomotionStyle::Undulate => {
+                // A steady, sinuous wriggle.
+                self.dart_phase = (self.dart_phase + dt * 0.7) % TAU;
+                base * (0.75 + 0.25 * self.dart_phase.sin())
             }
             _ => base,
         }
@@ -760,6 +1127,7 @@ impl Fish {
         species: &FishSpeciesDef,
         width: u16,
         water_rows: u16,
+        hardscape_spots: &[(f32, f32)],
         rng: &mut SmallRng,
     ) {
         let (min_x, max_x, min_y, max_y) =
@@ -775,23 +1143,36 @@ impl Fish {
             tx = random_in_range(rng, inner_min_x, inner_max_x);
         }
 
-        // Bias vertical target into one of the species' preferred depth zones.
-        let (pref_min_y, pref_max_y) = if species.movement.zones.is_empty() {
-            (min_y, max_y)
-        } else {
-            let idx = rng.random_range(0..species.movement.zones.len());
-            zone_y_bounds(species.movement.zones[idx], min_y, max_y)
+        // Bias the target into one of the species' preferred zones.
+        let zones = &species.movement.preferred_zones;
+        let zone = (!zones.is_empty()).then(|| zones[rng.random_range(0..zones.len())]);
+        let (pref_min_y, pref_max_y) = match zone {
+            Some(z) => zone_y_bounds(z, min_y, max_y),
+            None => (min_y, max_y),
         };
-        let ty = random_in_range(rng, pref_min_y, pref_max_y);
+        let mut ty = random_in_range(rng, pref_min_y, pref_max_y);
+        match zone {
+            // Hug the side glass.
+            Some(SwimZone::GlassWall) => {
+                let edge = (span_x * 0.05).min(1.5);
+                tx = if rng.random_bool(0.5) {
+                    min_x + edge
+                } else {
+                    max_x - edge
+                };
+            }
+            // Pick over a rock, a piece of wood or a slate.
+            Some(SwimZone::HardscapeSurface) if !hardscape_spots.is_empty() => {
+                let (sx, sy) = hardscape_spots[rng.random_range(0..hardscape_spots.len())];
+                tx = (sx + rng.random_range(-1.5..=1.5)).clamp(min_x, max_x);
+                ty = (sy - rng.random_range(0.0..=1.0)).clamp(min_y, max_y);
+            }
+            _ => {}
+        }
 
         self.wander_target = (tx, ty);
-        self.wander_timer = match species.movement.style {
-            MovementStyle::Glide => rng.random_range(5.0..=10.0),
-            MovementStyle::Dart => rng.random_range(2.5..=5.5),
-            MovementStyle::Hover => rng.random_range(4.0..=8.0),
-            MovementStyle::Swim => rng.random_range(3.5..=7.5),
-            MovementStyle::Crawl => rng.random_range(6.0..=12.0),
-        };
+        let (lo, hi) = Gait::of(species.movement.locomotion_style).wander_secs;
+        self.wander_timer = rng.random_range(lo..=hi);
     }
 
     /// Clamp this fish into the given tank dimensions (safe for any size, including 0).
@@ -874,25 +1255,29 @@ pub fn valid_bounds(
     (min_x, max_x, min_y, max_y)
 }
 
-/// Normalized vertical fraction `(top, bottom)` in `0.0..=1.0` for a tank [`Zone`].
-pub fn zone_y_fraction(zone: Zone) -> (f32, f32) {
+/// Normalized vertical fraction `(top, bottom)` in `0.0..=1.0` for a
+/// preferred [`SwimZone`].
+pub fn zone_y_fraction(zone: SwimZone) -> (f32, f32) {
     match zone {
-        Zone::Surface => (0.00, 0.15),
-        Zone::Upper => (0.10, 0.38),
-        Zone::Middle => (0.30, 0.68),
-        Zone::Lower => (0.60, 0.88),
-        Zone::Bottom => (0.78, 1.00),
+        SwimZone::Surface => (0.00, 0.15),
+        SwimZone::Upper => (0.10, 0.38),
+        SwimZone::Middle => (0.30, 0.68),
+        SwimZone::Lower => (0.60, 0.88),
+        SwimZone::Bottom => (0.78, 1.00),
+        // Hardscape sits on the substrate and rises a little way up.
+        SwimZone::HardscapeSurface => (0.55, 1.00),
+        SwimZone::GlassWall => (0.00, 1.00),
     }
 }
 
-fn zone_y_bounds(zone: Zone, min_y: f32, max_y: f32) -> (f32, f32) {
+fn zone_y_bounds(zone: SwimZone, min_y: f32, max_y: f32) -> (f32, f32) {
     let (f0, f1) = zone_y_fraction(zone);
     let span = (max_y - min_y).max(0.0);
     (min_y + span * f0, min_y + span * f1)
 }
 
 /// Combined vertical range covering all preferred `zones`, clamped to `[min_y, max_y]`.
-pub fn preferred_y_range(zones: &[Zone], min_y: f32, max_y: f32) -> (f32, f32) {
+pub fn preferred_y_range(zones: &[SwimZone], min_y: f32, max_y: f32) -> (f32, f32) {
     if zones.is_empty() {
         return (min_y, max_y);
     }
@@ -906,13 +1291,34 @@ pub fn preferred_y_range(zones: &[Zone], min_y: f32, max_y: f32) -> (f32, f32) {
     (lo.clamp(min_y, max_y), hi.clamp(min_y, max_y))
 }
 
-fn bob_frequency(style: MovementStyle) -> f32 {
-    match style {
-        MovementStyle::Glide => 1.3,
-        MovementStyle::Swim => 1.9,
-        MovementStyle::Dart => 2.4,
-        MovementStyle::Hover => 1.6,
-        MovementStyle::Crawl => 0.8,
+/// The feel of a [`LocomotionStyle`]: how a fish bobs, turns and wanders.
+struct Gait {
+    /// Radians per second of the vertical bob.
+    bob_frequency: f32,
+    /// Cells per second of vertical bob.
+    bob_amplitude: f32,
+    /// How quickly velocity follows steering, horizontally and vertically.
+    turn_rates: (f32, f32),
+    /// Seconds between new wander targets.
+    wander_secs: (f32, f32),
+}
+
+impl Gait {
+    fn of(style: LocomotionStyle) -> Self {
+        let (bob_frequency, bob_amplitude, turn_rates, wander_secs) = match style {
+            LocomotionStyle::Cruise => (1.9, 0.32, (2.3, 2.5), (3.5, 7.5)),
+            LocomotionStyle::Glide => (1.3, 0.30, (1.5, 1.8), (5.0, 10.0)),
+            LocomotionStyle::DartAndHover => (2.4, 0.25, (3.0, 2.8), (2.5, 5.5)),
+            LocomotionStyle::Undulate => (3.2, 0.45, (1.8, 2.2), (4.0, 9.0)),
+            LocomotionStyle::BottomHop => (1.2, 0.10, (3.2, 3.0), (2.0, 5.0)),
+            LocomotionStyle::WallAndSurfaceCling => (0.8, 0.05, (2.5, 2.5), (6.0, 12.0)),
+        };
+        Self {
+            bob_frequency,
+            bob_amplitude,
+            turn_rates,
+            wander_secs,
+        }
     }
 }
 
@@ -945,6 +1351,10 @@ fn obstacle_avoidance(x: f32, y: f32, obstacles: &[Obstacle], scale: f32) -> (f3
         }
     }
     (fx, fy)
+}
+
+fn default_variety() -> f32 {
+    DEFAULT_VARIETY
 }
 
 fn random_in_range(rng: &mut SmallRng, lo: f32, hi: f32) -> f32 {
@@ -987,13 +1397,11 @@ mod tests {
         }];
         for tick in 0..5_000 {
             let ctx = StepContext {
-                tick_rate: 10,
-                width: 60,
-                water_rows: 20,
-                water_quality: 100.0,
-                config: &cfg,
                 obstacles: &obstacles,
                 stress_reduction: 0.0,
+                comfort_stress: 0.0,
+                flock: Default::default(),
+                ..StepContext::new(10, 60, 20, 100.0, &cfg)
             };
             fish.step(&ctx, species, &mut rng);
             let (min_x, max_x, min_y, max_y) = valid_bounds(60, 20, Some(species), fish.life_stage);
@@ -1034,13 +1442,11 @@ mod tests {
         let before = (fish.x, fish.y, fish.age_ticks, fish.hunger);
 
         let ctx = StepContext {
-            tick_rate: 10,
-            width: 60,
-            water_rows: 20,
-            water_quality: 100.0,
-            config: &cfg,
             obstacles: &[],
             stress_reduction: 0.0,
+            comfort_stress: 0.0,
+            flock: Default::default(),
+            ..StepContext::new(10, 60, 20, 100.0, &cfg)
         };
         fish.step(&ctx, species, &mut rng);
         assert_eq!((fish.x, fish.y, fish.age_ticks, fish.hunger), before);
@@ -1080,13 +1486,11 @@ mod tests {
         let samples = 1_000;
         for _ in 0..samples {
             let ctx = StepContext {
-                tick_rate: 10,
-                width: 80,
-                water_rows: 30,
-                water_quality: 100.0,
-                config: &cfg,
                 obstacles: &[],
                 stress_reduction: 0.0,
+                comfort_stress: 0.0,
+                flock: Default::default(),
+                ..StepContext::new(10, 80, 30, 100.0, &cfg)
             };
             tetra.step(&ctx, tetra_def, &mut rng);
             cory.step(&ctx, cory_def, &mut rng);
@@ -1126,13 +1530,11 @@ mod tests {
         fish.wander_timer = 5.0;
 
         let ctx = StepContext {
-            tick_rate: 10,
-            width: 80,
-            water_rows: 24,
-            water_quality: 100.0,
-            config: &cfg,
             obstacles: &[],
             stress_reduction: 0.0,
+            comfort_stress: 0.0,
+            flock: Default::default(),
+            ..StepContext::new(10, 80, 24, 100.0, &cfg)
         };
         fish.step(&ctx, species, &mut rng);
         // Should decelerate smoothly rather than immediately snapping to -1.5.

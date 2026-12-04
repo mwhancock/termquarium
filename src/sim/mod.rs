@@ -6,42 +6,45 @@
 //! position is clamped to that size so a shrinking terminal can never put an
 //! entity out of bounds.
 
+pub mod behavior;
 pub mod breeding;
+pub mod builder;
 pub mod care;
-#[allow(dead_code)] // TOML config file loading is not wired yet.
+pub mod chemistry;
 pub mod config;
+pub mod daylight;
 pub mod entities;
 pub mod flora;
 pub mod hardscape;
 pub mod inspect;
 pub mod invertebrates;
+pub mod nesting;
+pub mod nutrition;
 pub mod predation;
 pub mod storage;
 
 use std::time::Duration;
 
+use rand::SeedableRng;
 use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
 
-use crate::content::{ContentRegistry, Zone};
+use crate::content::{ContentRegistry, FoodKind};
 use crate::sim::breeding::Heart;
-use crate::sim::care::{Bubble, FoodFlake, Notice, Waste};
+use crate::sim::care::{Bubble, FoodParticle, Notice, Waste};
+pub use crate::sim::chemistry::{TEMP_MAX, TEMP_MIN};
+use crate::sim::chemistry::{comfort_stress, is_bottom_dweller};
 use crate::sim::config::SimulationConfig;
 use crate::sim::entities::{Activity, ColorVariant, Fish, LifeStage, Obstacle, StepContext};
 use crate::sim::flora::Plant;
 use crate::sim::hardscape::{PH_NEUTRAL, PlacedDecoration};
 use crate::sim::invertebrates::{AlgaePatch, EggClutch, Invertebrate};
+use crate::sim::nesting::FishNest;
 
 /// Simulation ticks per second.
 pub const DEFAULT_TICK_RATE: u32 = 10;
 
 /// Rows of substrate at the bottom of the tank (fewer if the tank is tiny).
 const SUBSTRATE_ROWS: u16 = 2;
-
-/// Comfortable temperature band for a tropical tank, in °C.
-const TEMP_TARGET: f32 = 25.0;
-const TEMP_MIN: f32 = 22.0;
-const TEMP_MAX: f32 = 28.0;
 
 /// Water quality lost per tick with no maintenance (100% → 0% in ~2.8 hours).
 const QUALITY_DECAY_PER_TICK: f32 = 0.001;
@@ -55,8 +58,10 @@ pub struct World {
     pub width: u16,
     /// Tank interior height in cells.
     pub height: u16,
-    /// Water temperature in °C.
-    pub temperature: f32,
+    /// Water temperature in °C, held near [`Self::heater_setpoint_c`].
+    pub temperature_c: f32,
+    /// What the heater is set to, in °C (adjusted with `+` / `-`).
+    pub heater_setpoint_c: f32,
     /// Water quality, 0.0..=100.0.
     pub water_quality: f32,
     /// Water pH (neutral ~7.0; driftwood tannins gently soften it).
@@ -80,13 +85,22 @@ pub struct World {
     /// Living aquatic plants driven by `PlantSpeciesDef` in `ContentRegistry`.
     pub plants: Vec<Plant>,
     /// Food flakes, sinking or settled.
-    pub food: Vec<FoodFlake>,
+    pub food: Vec<FoodParticle>,
     /// Fish waste, sinking or settled.
     pub waste: Vec<Waste>,
     /// Bubbles from the last water change.
     pub bubbles: Vec<Bubble>,
     /// `<3` hearts floating up from courting pairs.
     pub hearts: Vec<Heart>,
+    /// Fish egg clutches (and then fry) guarded by their parents.
+    pub nests: Vec<FishNest>,
+    /// A slow running average of the water temperature, so sudden swings
+    /// stand out (see [`World::temperature_swing`]).
+    pub temp_baseline_c: f32,
+    /// Seconds into the tank lights' 24-hour day (see [`daylight`]).
+    pub clock_secs: f32,
+    /// Set by a water change; skittish fish react on the next tick.
+    pub startle_pending: bool,
     /// Seconds left of the surface ripple from the last water change.
     pub ripple_secs: f32,
     /// Ticks until medicine can be given again.
@@ -102,6 +116,8 @@ pub struct World {
     next_decor_id: u64,
     /// Tank Points earned passively and spent in the shop.
     pub tank_points: f64,
+    /// The food `f` drops, chosen with `1`–`4` or the feed selector.
+    pub active_food: FoodKind,
     /// Column up to which starter flora has been seeded.
     flora_seeded_to: u16,
     /// Seed for the static substrate pattern.
@@ -137,17 +153,20 @@ impl World {
     /// A zero-sized tank with nothing in it. Callers fill it and then
     /// [`Self::resize`] it, which also seeds the starter flora.
     fn empty(seed: u64, config: SimulationConfig, registry: ContentRegistry) -> Self {
+        let config = config.sanitized();
+        let target_c = config.target_temperature_c;
         Self {
             tick: 0,
             tick_rate: DEFAULT_TICK_RATE,
             width: 0,
             height: 0,
-            temperature: TEMP_TARGET,
+            temperature_c: target_c,
+            heater_setpoint_c: target_c,
             water_quality: 100.0,
             ph: PH_NEUTRAL,
             ammonia: 0.0,
             nitrate: 5.0,
-            config: config.sanitized(),
+            config,
             registry,
             fish: Vec::new(),
             invertebrates: Vec::new(),
@@ -160,6 +179,10 @@ impl World {
             waste: Vec::new(),
             bubbles: Vec::new(),
             hearts: Vec::new(),
+            nests: Vec::new(),
+            temp_baseline_c: target_c,
+            clock_secs: daylight::START_CLOCK_SECS,
+            startle_pending: false,
             ripple_secs: 0.0,
             medicine_cooldown_ticks: 0,
             notice: None,
@@ -168,6 +191,7 @@ impl World {
             next_plant_id: 1,
             next_decor_id: 1,
             tank_points: 0.0,
+            active_food: FoodKind::default(),
             flora_seeded_to: 0,
             substrate_seed: seed,
             rng: SmallRng::seed_from_u64(seed),
@@ -176,9 +200,13 @@ impl World {
 
     /// Spawn an initial mixed community of fish from the loaded registry.
     fn spawn_starter_tank(&mut self) {
+        // Enough neons and corys to meet their `min_comfort_group_size`.
         const STARTER_STOCK: &[(&str, LifeStage, ColorVariant)] = &[
             ("neon_tetra", LifeStage::Fry, ColorVariant::Standard),
             ("neon_tetra", LifeStage::Juvenile, ColorVariant::Pastel),
+            ("neon_tetra", LifeStage::Adult, ColorVariant::Standard),
+            ("neon_tetra", LifeStage::Adult, ColorVariant::Standard),
+            ("neon_tetra", LifeStage::Adult, ColorVariant::Standard),
             ("neon_tetra", LifeStage::Adult, ColorVariant::Standard),
             ("angelfish", LifeStage::Adult, ColorVariant::Gold),
             ("angelfish", LifeStage::Elder, ColorVariant::Albino),
@@ -188,6 +216,11 @@ impl World {
                 ColorVariant::Standard,
             ),
             ("corydoras_catfish", LifeStage::Adult, ColorVariant::Pastel),
+            (
+                "corydoras_catfish",
+                LifeStage::Adult,
+                ColorVariant::Standard,
+            ),
         ];
         for &(species_id, stage, variant) in STARTER_STOCK {
             self.spawn_fish(species_id, stage, variant);
@@ -239,28 +272,29 @@ impl World {
     pub fn step(&mut self) {
         self.tick = self.tick.wrapping_add(1);
 
-        // Temperature: small random walk with a gentle pull back toward target.
-        let noise = self.rng.random_range(-0.02..=0.02);
-        let pull = (TEMP_TARGET - self.temperature) * 0.01;
-        self.temperature = (self.temperature + noise + pull).clamp(TEMP_MIN, TEMP_MAX);
-
         self.water_quality = (self.water_quality - QUALITY_DECAY_PER_TICK).clamp(0.0, 100.0);
 
         let real_dt = 1.0 / self.tick_rate.max(1) as f32;
         let sim_dt = real_dt * self.config.simulation_speed;
+        self.step_temperature(sim_dt);
+        self.track_temperature(sim_dt);
+        self.advance_clock(sim_dt);
 
         self.assign_forage_targets();
         self.update_courtship(sim_dt);
         self.update_predation(sim_dt);
+        self.update_nests(sim_dt);
+        let flocks = self.flocks();
+        self.update_behaviors(sim_dt, &flocks);
 
         let mut step_obstacles = self.obstacles.clone();
         step_obstacles.extend(self.overgrowth_obstacles());
-        let perches = self.resting_perches();
         let stress_reductions: Vec<f32> = self
             .fish
             .iter()
             .map(|f| self.shelter_stress_reduction_at(f.x, f.y))
             .collect();
+        let chemistry = self.chemistry();
         let shelter_targets: Vec<Option<(f32, f32)>> = self
             .fish
             .iter()
@@ -269,7 +303,7 @@ impl World {
                 if f.is_alive()
                     && f.activity == Activity::Idle
                     && f.forage_target.is_none()
-                    && def.behavior.hides
+                    && def.movement.shyness > 0.0
                     && self.water_quality < def.stats.min_water_quality
                 {
                     self.nearest_decoration_cover(f.x, f.y)
@@ -278,6 +312,18 @@ impl World {
                 }
             })
             .collect();
+        let social_stress: Vec<f32> = self
+            .fish
+            .iter()
+            .map(|f| {
+                self.registry
+                    .species
+                    .get(&f.species_id)
+                    .map_or(0.0, |d| self.social_stress(f, d))
+            })
+            .collect();
+        let hardscape_spots = self.hardscape_spots();
+        let phase = self.light_phase();
 
         let water_rows = self.water_rows();
         let mut deaths = Vec::new();
@@ -286,27 +332,31 @@ impl World {
                 // Shy fish seek out rock caves/hollows when water quality stresses them.
                 if let Some((sx, sy)) = shelter_targets[idx] {
                     fish.set_wander_target(sx, sy, 4.0);
-                } else if !perches.is_empty()
-                    && fish.is_alive()
-                    && fish.activity == Activity::Idle
-                    && fish.forage_target.is_none()
-                    && fish.hunger < 45.0
-                    && species.movement.zones.contains(&Zone::Bottom)
-                    && self.rng.random_bool(0.008)
-                {
-                    // Bottom-dwellers (like Corydoras) occasionally perch on river rocks / slate.
-                    let (px, py) = perches[self.rng.random_range(0..perches.len())];
-                    fish.set_wander_target(px, py, 6.0);
                 }
 
                 let ctx = StepContext {
-                    tick_rate: self.tick_rate,
-                    width: self.width,
-                    water_rows,
-                    water_quality: self.water_quality,
-                    config: &self.config,
                     obstacles: &step_obstacles,
                     stress_reduction: stress_reductions[idx],
+                    comfort_stress: comfort_stress(
+                        &species.stats,
+                        is_bottom_dweller(&species.movement),
+                        &chemistry,
+                    )
+                    .0,
+                    flock: flocks.get(idx).copied().unwrap_or_default(),
+                    social_stress: social_stress[idx],
+                    activity_level: daylight::activity_level(
+                        species.movement.activity_cycle,
+                        phase,
+                    ),
+                    hardscape_spots: &hardscape_spots,
+                    ..StepContext::new(
+                        self.tick_rate,
+                        self.width,
+                        water_rows,
+                        self.water_quality,
+                        &self.config,
+                    )
                 };
                 let was_alive = fish.is_alive();
                 fish.step(&ctx, species, &mut self.rng);
@@ -467,7 +517,7 @@ mod tests {
             world.step();
         }
         assert_eq!(world.tick, 100_000);
-        assert!((TEMP_MIN..=TEMP_MAX).contains(&world.temperature));
+        assert!((TEMP_MIN..=TEMP_MAX).contains(&world.temperature_c));
         assert!((0.0..=100.0).contains(&world.water_quality));
     }
 

@@ -4,17 +4,22 @@
 //! Two adults of the same species that are in top condition (see
 //! [`ready_to_breed`]) and swimming near each other may start courting. A
 //! courting pair circles a shared point for [`COURTSHIP_SECS`], trailing
-//! floating `<3` hearts, then spawns a small brood of fry. Each fry inherits
-//! its colour variant from one parent, with a small chance of a new variant
-//! (see [`inherit_color`]), so tints spread and drift over generations.
+//! floating `<3` hearts, then breeds as its species' `reproduction_mode`
+//! says: livebearers give birth to fry on the spot; egg layers lay a clutch
+//! (see `sim::nesting`). Species with `requires_pair_bond` (or the
+//! `pair_bonding` social mode) bond for life and court no other fish. Each
+//! fry inherits its colour variant from one parent, with a small chance of a
+//! new variant (see [`inherit_color`]), so tints spread and drift over
+//! generations.
 
 use std::ops::RangeInclusive;
 
 use rand::RngExt;
 use rand::rngs::SmallRng;
 
-use crate::content::FishSpeciesDef;
+use crate::content::{FishSpeciesDef, ReproductionMode, SocialMode};
 use crate::sim::World;
+use crate::sim::chemistry::STRESS_MAX_TO_BREED;
 use crate::sim::entities::{Activity, ColorVariant, Fish, LifeStage};
 use crate::sim::inspect::creature_name;
 
@@ -37,8 +42,6 @@ const COURT_ABORT_WATER_MARGIN: f32 = 10.0;
 const COURT_ORBIT: f32 = 2.0;
 /// Angular speed of the dance, in radians per sim second.
 const COURT_ORBIT_SPEED: f32 = 1.2;
-/// Fry per spawning, before the species' own brood size and the caps.
-pub const FRY_PER_SPAWN: RangeInclusive<u16> = 2..=4;
 /// Sim seconds during which parents won't eat their own fry.
 pub const KIN_GRACE_SECS: f32 = 900.0;
 /// Chance that a fry's colour variant is a fresh roll rather than inherited.
@@ -69,15 +72,30 @@ pub struct Heart {
 
 /// Whether `fish` is in good enough shape to start courting.
 pub fn ready_to_breed(fish: &Fish, def: &FishSpeciesDef, water_quality: f32) -> bool {
-    def.breeding.enabled
+    def.breeding.breeds()
+        && !def.breeding.reproduction_mode.invertebrate_only()
         && fish.is_alive()
         && fish.life_stage == LifeStage::Adult
         && fish.sickness.is_none()
-        && fish.activity == Activity::Idle
+        && fish.activity.is_routine()
         && fish.health > BREED_MIN_HEALTH
         && fish.hunger < BREED_MAX_HUNGER
+        && fish.stress < STRESS_MAX_TO_BREED
         && water_quality > BREED_MIN_WATER
         && fish.breed_cooldown <= 0.0
+}
+
+/// Breeding-rate multiplier for a pair: the mean of their fertilities, so
+/// one well-conditioned parent helps but can't carry a struggling one.
+pub fn pair_fertility(a: &Fish, b: &Fish) -> f32 {
+    let f = 0.5 * (a.fertility() + b.fertility());
+    if f.is_finite() { f.max(0.0) } else { 1.0 }
+}
+
+/// Whether two pair-bonding fish may court: each is single or the other's
+/// mate.
+pub(super) fn compatible_mates(a: &Fish, b: &Fish) -> bool {
+    a.mate.is_none_or(|m| m == b.id) && b.mate.is_none_or(|m| m == a.id)
 }
 
 /// Whether a courting fish is still fit to carry on.
@@ -109,12 +127,26 @@ fn random_variant(rng: &mut SmallRng) -> ColorVariant {
     }
 }
 
-/// How many fry a pair of `def` may spawn, before caps.
+/// How many fry a pair of `def` may spawn (`breeding.brood_size`), before
+/// the tank's caps.
 fn brood_range(def: &FishSpeciesDef) -> RangeInclusive<u16> {
-    let (lo, hi) = (*FRY_PER_SPAWN.start(), *FRY_PER_SPAWN.end());
-    let min = def.breeding.brood_size.min.clamp(lo, hi);
-    let max = def.breeding.brood_size.max.clamp(min, hi);
-    min..=max
+    def.breeding.brood_min()..=def.breeding.brood_max()
+}
+
+/// Whether `def` only spawns at a particular spot (a leaf, slate, cave or
+/// bubble nest) and so courts beside one.
+fn needs_site(def: &FishSpeciesDef) -> bool {
+    matches!(
+        def.breeding.reproduction_mode,
+        ReproductionMode::BroadLeafOrSlateSpawner
+            | ReproductionMode::CaveSpawner
+            | ReproductionMode::BubbleNester
+    )
+}
+
+/// Whether `def` pairs for life.
+pub fn bonds_for_life(def: &FishSpeciesDef) -> bool {
+    def.breeding.requires_pair_bond || def.social.social_mode == SocialMode::PairBonding
 }
 
 impl World {
@@ -151,6 +183,7 @@ impl World {
         if dt <= 0.0 || !dt.is_finite() {
             return;
         }
+        self.forget_lost_mates();
         let completed = self.advance_courtships(dt);
         for (i, j) in completed {
             self.spawn_brood(i, j);
@@ -194,22 +227,14 @@ impl World {
             }
 
             let mid = ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-            // Substrate/leaf-spawners (like Angelfish) court near a valid
-            // egg-laying surface (Flat Slate Stone or Amazon Sword).
+            // Leaf, slate, cave and bubble-nest spawners court beside the
+            // spot they will lay on.
             let anchor = self
                 .registry
                 .species
                 .get(&a.species_id)
-                .filter(|def| def.breeding.needs_egg_surface)
-                .and_then(|_| {
-                    self.egg_laying_surfaces()
-                        .into_iter()
-                        .min_by(|p, q| {
-                            (p.0 - mid.0)
-                                .hypot(p.1 - mid.1)
-                                .total_cmp(&(q.0 - mid.0).hypot(q.1 - mid.1))
-                        })
-                })
+                .filter(|def| needs_site(def))
+                .and_then(|def| self.spawn_site(def, mid.0, mid.1))
                 .map(|(sx, sy)| ((mid.0 + sx) * 0.5, (mid.1 + sy) * 0.5))
                 .unwrap_or(mid);
             let elapsed = secs + dt;
@@ -234,8 +259,25 @@ impl World {
         completed
     }
 
+    /// A widowed fish is free to bond again.
+    pub(super) fn forget_lost_mates(&mut self) {
+        let alive: Vec<u64> = self
+            .fish
+            .iter()
+            .filter(|f| f.is_alive())
+            .map(|f| f.id)
+            .collect();
+        for fish in &mut self.fish {
+            if fish.mate.is_some_and(|m| !alive.contains(&m)) {
+                fish.mate = None;
+            }
+        }
+    }
+
     /// Pair up ready fish that are near each other, with a per-pair chance
-    /// per hour from the species' breeding rate.
+    /// per hour from the species' breeding rate. Pair-bonding species only
+    /// court their own mate, or another single fish; a bonded pair seeks
+    /// each other out from further away.
     fn start_courtships(&mut self, dt: f32) {
         if self.config.breeding_rate <= 0.0 || self.tank_room() < 2 {
             return;
@@ -257,11 +299,24 @@ impl World {
                 continue;
             }
             let a = &self.fish[i];
+            let bonds = self
+                .registry
+                .species
+                .get(&a.species_id)
+                .is_some_and(bonds_for_life);
             let partner = (0..self.fish.len())
                 .filter(|&j| j != i && ready[j] && !considered[j])
                 .filter(|&j| self.fish[j].species_id == a.species_id)
+                .filter(|&j| !bonds || compatible_mates(a, &self.fish[j]))
                 .map(|j| (j, (self.fish[j].x - a.x).hypot(self.fish[j].y - a.y)))
-                .filter(|&(_, d)| d <= COURT_RADIUS)
+                .filter(|&(j, d)| {
+                    let mated = a.mate == Some(self.fish[j].id);
+                    d <= if mated {
+                        COURT_RADIUS * 3.0
+                    } else {
+                        COURT_RADIUS
+                    }
+                })
                 .min_by(|x, y| x.1.total_cmp(&y.1))
                 .map(|(j, _)| j);
             let Some(j) = partner else {
@@ -273,18 +328,28 @@ impl World {
             let Some(def) = self.registry.species.get(&a.species_id) else {
                 continue;
             };
-            if def.breeding.needs_egg_surface && !self.has_egg_laying_surface() {
+            let mid = (
+                (self.fish[i].x + self.fish[j].x) * 0.5,
+                (self.fish[i].y + self.fish[j].y) * 0.5,
+            );
+            if needs_site(def) && self.spawn_site(def, mid.0, mid.1).is_none() {
                 continue;
             }
             if self.species_room(def) < 2 || self.tank_room() < 2 {
                 continue;
             }
-            let rate = def.breeding.chance_per_hour * self.config.breeding_rate;
+            let rate = def.breeding.chance_per_hour
+                * self.config.breeding_rate
+                * pair_fertility(&self.fish[i], &self.fish[j]);
             let p = (1.0 - (-rate * hours).exp()).clamp(0.0, 1.0);
             if !(p > 0.0 && self.rng.random_bool(f64::from(p))) {
                 continue;
             }
             let (id_a, id_b) = (self.fish[i].id, self.fish[j].id);
+            if bonds_for_life(def) {
+                self.fish[i].mate = Some(id_b);
+                self.fish[j].mate = Some(id_a);
+            }
             self.fish[i].activity = Activity::Courting {
                 partner: id_b,
                 secs: 0.0,
@@ -301,7 +366,9 @@ impl World {
         }
     }
 
-    /// The pair at indices `i` and `j` spawns fry between them.
+    /// The pair at indices `i` and `j` breeds: egg layers lay a clutch at
+    /// their spawn site (see `sim::nesting`); livebearers give birth to fry
+    /// between them straight away.
     pub(super) fn spawn_brood(&mut self, i: usize, j: usize) {
         let (a, b) = (&self.fish[i], &self.fish[j]);
         let Some(def) = self.registry.species.get(&a.species_id) else {
@@ -312,8 +379,11 @@ impl World {
         let species_id = def.id.clone();
         let species_name = def.name.to_lowercase();
         let cooldown = def.breeding.cooldown_hours.max(0.0) * 3600.0;
+        let lays_eggs = def.breeding.reproduction_mode.lays_fish_eggs();
+        let pair_bonds = bonds_for_life(def);
         let room = self.tank_room().min(self.species_room(def));
-        let brood = usize::from(self.rng.random_range(brood_range(def))).min(room);
+        let range = brood_range(def);
+        let brood = usize::from(self.rng.random_range(range)).min(room);
 
         let parents = [a.id, b.id];
         let variants = (a.color_variant, b.color_variant);
@@ -321,17 +391,44 @@ impl World {
         let mid = ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
         let names = (creature_name(a.seed), creature_name(b.seed));
 
+        if pair_bonds {
+            self.fish[i].mate = Some(parents[1]);
+            self.fish[j].mate = Some(parents[0]);
+        }
+        if lays_eggs && brood > 0 && self.lay_clutch(i, j, brood as u16) {
+            return;
+        }
         for k in [i, j] {
             self.fish[k].idle();
             self.fish[k].breed_cooldown = cooldown;
         }
+        let spawned = self.spawn_fry(&species_id, parents, variants, generation, mid, brood);
+        if spawned > 0 {
+            self.spawn_heart(mid.0, mid.1);
+            self.notify(format!(
+                "{} & {} spawned {spawned} {species_name} fry",
+                names.0, names.1
+            ));
+        }
+    }
 
+    /// Spawn up to `brood` fry of `species_id` around `at`. Returns how many
+    /// were spawned.
+    pub(super) fn spawn_fry(
+        &mut self,
+        species_id: &str,
+        parents: [u64; 2],
+        variants: (ColorVariant, ColorVariant),
+        generation: u32,
+        at: (f32, f32),
+        brood: usize,
+    ) -> usize {
         let water_rows = self.water_rows();
         let mut spawned = 0;
         for _ in 0..brood {
             let variant = inherit_color(variants.0, variants.1, &mut self.rng);
             if self
-                .spawn_fish(&species_id, LifeStage::Fry, variant)
+                .spawn_fish(species_id, LifeStage::Fry, variant)
                 .is_none()
             {
                 break;
@@ -341,22 +438,16 @@ impl World {
                 self.rng.random_range(-0.5..=0.5),
             );
             let fry = self.fish.last_mut().expect("just spawned");
-            fry.x = mid.0 + jitter.0;
-            fry.y = mid.1 + jitter.1;
+            fry.x = at.0 + jitter.0;
+            fry.y = at.1 + jitter.1;
             fry.generation = generation;
             fry.parents = Some(parents);
             fry.kin_grace_secs = KIN_GRACE_SECS;
-            let species = self.registry.species.get(&species_id);
+            let species = self.registry.species.get(species_id);
             fry.clamp_to_tank(self.width, water_rows, species);
             spawned += 1;
         }
-        if spawned > 0 {
-            self.spawn_heart(mid.0, mid.1);
-            self.notify(format!(
-                "{} & {} spawned {spawned} {species_name} fry",
-                names.0, names.1
-            ));
-        }
+        spawned
     }
 
     fn spawn_heart(&mut self, x: f32, y: f32) {
@@ -464,6 +555,34 @@ mod tests {
         }
         assert!(world.fish[..2].iter().all(|f| f.breed_cooldown > 0.0));
         assert!(world.fish[..2].iter().all(|f| f.activity == Activity::Idle));
+        // Neons scatter eggs that hatch on their own.
+        assert!(world.notice().unwrap().contains("fry hatched"));
+        assert!(
+            world.nests.is_empty(),
+            "an unguarded clutch is done once hatched"
+        );
+    }
+
+    #[test]
+    fn livebearers_give_birth_on_the_spot() {
+        let mut world = neon_pair(eager());
+        world.fish.clear();
+        for _ in 0..2 {
+            world.spawn_fish("guppy", LifeStage::Adult, ColorVariant::Standard);
+        }
+        for (k, fish) in world.fish.iter_mut().enumerate() {
+            fish.x = 30.0 + k as f32 * 3.0;
+            fish.y = 8.0;
+            fish.hunger = 5.0;
+        }
+        for _ in 0..20_000 {
+            world.step();
+            if world.fish.len() > 2 {
+                break;
+            }
+        }
+        assert!(world.fish.len() > 2, "the guppies never bred");
+        assert!(world.nests.is_empty(), "livebearers lay no eggs");
         assert!(world.notice().unwrap().contains("spawned"));
     }
 
@@ -628,8 +747,11 @@ mod soak {
         for tick in 0..40_000u32 {
             // Well fed at first so pairs court; then lean so hunters hunt.
             if tick < 25_000 && tick % 200 == 0 {
-                world.feed();
+                world.feed(crate::content::FoodKind::Flakes);
+                // Keep the water perfect: this test is about breeding and
+                // hunting, not about overfeeding fouling the tank.
                 world.water_quality = 100.0;
+                world.ammonia = 0.0;
             }
             if tick % 9_000 == 4_500 {
                 world.net_dead();

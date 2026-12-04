@@ -2,24 +2,55 @@
 //! generated names, a one-word behaviour status, and cycling through the
 //! living creatures in the tank.
 
+use crate::content::SocialMode;
 use crate::sim::World;
+use crate::sim::behavior::LOW_OXYGEN;
+use crate::sim::chemistry::{comfort_stress, is_bottom_dweller};
 use crate::sim::entities::{Activity, ColorVariant, CreatureRef, Fish, LifeStage};
 use crate::sim::invertebrates::Invertebrate;
-use crate::sim::predation::invertebrate_is_vulnerable;
+use crate::sim::nutrition::POOR_DIET_VARIETY;
+use crate::sim::predation::{invertebrate_is_vulnerable, is_predator};
 
 /// What a creature is doing, as shown on the inspector card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// Cruising with nothing particular in mind.
+    /// Cruising alone with nothing particular in mind.
     Wandering,
+    /// Swimming in a tight school, matching its schoolmates' heading.
+    Schooling,
+    /// Cruising in a loose group of its own kind.
+    Shoaling,
     /// Heading for food (or algae, or debris).
     Foraging,
+    /// Patrolling the substrate nose-down for sunken food.
+    Sifting,
+    /// Settled on the floor, a rock or a low leaf.
+    Resting,
+    /// Darting to the surface for a gulp of air.
+    AirGulp,
+    /// Frantic up-and-down swimming against the glass.
+    GlassSurfing,
+    /// Sheltering in plants or a decoration.
+    Hiding,
+    /// A brief, harmless chase with a schoolmate.
+    Sparring,
+    /// Sluggish and faded from stress.
+    Lethargic,
     Courting,
+    /// Fanning and watching over its eggs or fry.
+    GuardingNest,
+    /// Chasing a tankmate off its nest or territory.
+    Territorial,
+    /// Rasping algae off the glass, rocks or gravel.
+    Grazing,
+    /// Going after a long-finned tankmate's fins.
+    FinNipping,
+    /// An opportunist chasing small prey.
     Hunting,
+    /// A natural predator stalking small prey.
+    AmbushHunting,
     /// A shrimp carrying eggs.
     Berried,
-    /// A small creature sheltering in seaweed or a decoration.
-    Hidden,
     Sick,
     Dead,
 }
@@ -28,13 +59,79 @@ impl Status {
     pub fn label(self) -> &'static str {
         match self {
             Self::Wandering => "Wandering",
+            Self::Schooling => "Schooling",
+            Self::Shoaling => "Shoaling",
             Self::Foraging => "Foraging",
+            Self::Sifting => "Sifting",
+            Self::Resting => "Resting",
+            Self::AirGulp => "Air Gulp",
+            Self::GlassSurfing => "Glass Surfing",
+            Self::Hiding => "Hiding",
+            Self::Sparring => "Sparring",
+            Self::Lethargic => "Lethargic",
             Self::Courting => "Courting",
+            Self::GuardingNest => "Guarding Nest",
+            Self::Territorial => "Territorial",
+            Self::Grazing => "Grazing",
+            Self::FinNipping => "Fin Nipping",
             Self::Hunting => "Hunting",
+            Self::AmbushHunting => "Ambush Hunting",
             Self::Berried => "Berried",
-            Self::Hidden => "Hidden",
             Self::Sick => "Sick",
             Self::Dead => "Dead",
+        }
+    }
+
+    /// What this behaviour says about the tank, for the inspector card.
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Wandering => "Exploring the tank. Calm, everyday behaviour.",
+            Self::Schooling => {
+                "Swimming in a tight, aligned school: the group feels secure and healthy."
+            }
+            Self::Shoaling => "Cruising loosely with its own kind: relaxed and comfortable.",
+            Self::Foraging => "Heading for food it has spotted.",
+            Self::Sifting => {
+                "Snuffling the substrate for sunken food. Healthy behaviour for a bottom-sifter; keep the gravel clean."
+            }
+            Self::Resting => {
+                "Resting on the floor, a rock, a leaf or in cover: settling down with its group, or sleeping outside its active hours. Normal and content."
+            }
+            Self::AirGulp => {
+                "Dashing up for a gulp of air. The odd gulp is normal; frequent ones mean low oxygen or dirty water."
+            }
+            Self::GlassSurfing => {
+                "Frantically swimming up and down the glass: shocked by a sudden change, or stressed by poor water."
+            }
+            Self::Hiding => {
+                "Taking cover after a fright, from stress, or wary of big fish. Constant hiding means something is wrong."
+            }
+            Self::Sparring => "A brief, harmless chase between schoolmates. Lively, healthy fish.",
+            Self::Lethargic => {
+                "Sluggish with faded colour: the water is off or it is unwell. Check the water."
+            }
+            Self::Courting => "Courting a mate: well fed, healthy and in good water.",
+            Self::GuardingNest => {
+                "Fanning its eggs and guarding the brood. Keep the tank calm, or nervous first-time parents may eat them."
+            }
+            Self::Territorial => {
+                "Chasing tankmates off its nest or territory. Normal for territorial and breeding fish; give it space and hiding spots."
+            }
+            Self::Grazing => {
+                "Rasping algae off the glass and rocks: a free meal that keeps the tank clean."
+            }
+            Self::FinNipping => {
+                "Nipping a slow, long-finned tankmate. Nippers act up when bored, crowded or underfed: keep them in a group, feed well, or rehome the victim."
+            }
+            Self::Hunting => {
+                "Hungry enough to chase small creatures. Feed more, or give the young cover."
+            }
+            Self::AmbushHunting => {
+                "Stalking exposed fry, baby snails or shrimplets. Dense plants, moss and caves keep them safe."
+            }
+            Self::Berried => "Carrying eggs: a sign of stable, healthy water.",
+            Self::Sick => "Ill. Treat with medicine (m) and fix the water.",
+            Self::Dead => "Net it out (c) before it fouls the water.",
         }
     }
 }
@@ -55,6 +152,13 @@ pub struct CreatureInfo {
     /// Fish only: 1 for bought fish, counting up for each bred generation.
     pub generation: Option<u32>,
     pub status: Status,
+    /// Stress, `0.0..=100.0`.
+    pub stress: f32,
+    /// Fish only: how well-rounded its recent diet is, `0.0..=100.0`.
+    pub nutrition_variety: Option<f32>,
+    /// The thing most bothering it, or a note worth knowing (such as being
+    /// in breeding condition).
+    pub note: Option<String>,
     pub x: f32,
     pub y: f32,
 }
@@ -146,6 +250,57 @@ impl World {
         }
     }
 
+    /// The worst thing about the water for `species_id`, if anything.
+    fn water_concern(&self, species_id: &str) -> Option<String> {
+        let def = self.registry.species.get(species_id)?;
+        let bottom = is_bottom_dweller(&def.movement);
+        comfort_stress(&def.stats, bottom, &self.chemistry())
+            .1
+            .map(|c| c.describe())
+    }
+
+    /// Whether the species gulps air at the surface.
+    fn breathes_air(&self, species_id: &str) -> bool {
+        self.registry
+            .species
+            .get(species_id)
+            .is_some_and(|d| d.movement.surface_air_gulper)
+    }
+
+    /// "wants a group of 5+ (has 2)" for a fish kept with too few of its kind.
+    fn group_note(&self, fish: &Fish) -> Option<String> {
+        let def = self.registry.species.get(&fish.species_id)?;
+        (self.social_stress(fish, def) > 0.0).then(|| {
+            format!(
+                "wants a group of {}+ (has {})",
+                def.social.min_comfort_group_size,
+                self.group_size(&fish.species_id)
+            )
+        })
+    }
+
+    /// The living creature nearest `(x, y)` within a few cells, for picking
+    /// with the mouse.
+    pub fn creature_at(&self, x: f32, y: f32) -> Option<CreatureRef> {
+        const PICK_RADIUS: f32 = 3.0;
+        let fish = self
+            .fish
+            .iter()
+            .filter(|f| f.is_alive())
+            .map(|f| (CreatureRef::Fish(f.id), f.x, f.y));
+        let inverts = self
+            .invertebrates
+            .iter()
+            .filter(|i| i.is_alive())
+            .map(|i| (CreatureRef::Invertebrate(i.id), i.x, i.y));
+        fish.chain(inverts)
+            // Rows are about twice as tall as columns are wide.
+            .map(|(who, cx, cy)| (who, (cx - x).hypot((cy - y) * 2.0)))
+            .filter(|&(_, d)| d <= PICK_RADIUS)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(who, _)| who)
+    }
+
     fn species_name(&self, species_id: &str) -> String {
         self.registry
             .species
@@ -159,19 +314,41 @@ impl World {
 
     pub fn fish_status(&self, fish: &Fish) -> Status {
         if !fish.is_alive() {
-            Status::Dead
-        } else if fish.is_sick() {
-            Status::Sick
-        } else {
-            match fish.activity {
-                Activity::Courting { .. } => Status::Courting,
-                Activity::Hunting { .. } => Status::Hunting,
-                Activity::Sheltering => Status::Hidden,
-                Activity::Idle if fish.is_vulnerable() && self.in_cover(fish.x, fish.y) => {
-                    Status::Hidden
+            return Status::Dead;
+        }
+        if fish.is_sick() {
+            return Status::Sick;
+        }
+        let def = self.registry.species.get(&fish.species_id);
+        let sifts = def.is_some_and(|d| d.movement.bottom_sifter);
+        let mode = def.map(|d| d.social.social_mode);
+        match fish.activity {
+            Activity::Courting { .. } => Status::Courting,
+            Activity::Hunting { .. } if def.is_some_and(is_predator) => Status::AmbushHunting,
+            Activity::Hunting { .. } => Status::Hunting,
+            Activity::Sheltering | Activity::Hiding { .. } => Status::Hiding,
+            Activity::Resting { .. } => Status::Resting,
+            Activity::Sifting { .. } => Status::Sifting,
+            Activity::AirGulp { .. } => Status::AirGulp,
+            Activity::GlassSurfing { .. } => Status::GlassSurfing,
+            Activity::Sparring { .. } => Status::Sparring,
+            Activity::GuardingNest => Status::GuardingNest,
+            Activity::Territorial { .. } => Status::Territorial,
+            Activity::Grazing { .. } => Status::Grazing,
+            Activity::FinNipping { .. } => Status::FinNipping,
+            Activity::Idle if fish.is_vulnerable() && self.in_cover(fish.x, fish.y) => {
+                Status::Hiding
+            }
+            Activity::Idle if fish.is_lethargic() => Status::Lethargic,
+            Activity::Idle if fish.forage_target.is_some() && sifts => Status::Sifting,
+            Activity::Idle if fish.forage_target.is_some() => Status::Foraging,
+            Activity::Idle => {
+                let company = self.flock_of(fish).neighbors;
+                match (company > 0, mode) {
+                    (true, Some(SocialMode::TightSchool)) => Status::Schooling,
+                    (true, Some(SocialMode::LooseGroup)) => Status::Shoaling,
+                    _ => Status::Wandering,
                 }
-                Activity::Idle if fish.forage_target.is_some() => Status::Foraging,
-                Activity::Idle => Status::Wandering,
             }
         }
     }
@@ -182,7 +359,7 @@ impl World {
         } else if inv.berried {
             Status::Berried
         } else if invertebrate_is_vulnerable(inv) && self.in_cover(inv.x, inv.y) {
-            Status::Hidden
+            Status::Hiding
         } else if inv.target.is_some() {
             Status::Foraging
         } else {
@@ -203,6 +380,37 @@ impl World {
             color_variant: fish.color_variant,
             generation: Some(fish.generation),
             status: self.fish_status(fish),
+            stress: fish.stress,
+            nutrition_variety: Some(fish.nutrition_variety),
+            note: if !fish.is_alive() {
+                None
+            } else if let Some(concern) = self.water_concern(&fish.species_id) {
+                Some(concern)
+            } else if fish.fin_damage >= 10.0 {
+                Some("torn fins".to_string())
+            } else if let Some(note) = self.group_note(fish) {
+                Some(note)
+            } else if self.breathes_air(&fish.species_id) && self.oxygen_level() < LOW_OXYGEN {
+                Some("low oxygen".to_string())
+            } else if self.temperature_swing() > crate::sim::behavior::TEMP_SWING_C {
+                Some("sudden temperature swing".to_string())
+            } else if let Some(nest) = self.nest_of(fish.id) {
+                Some(if nest.hatched() {
+                    "guarding fry".to_string()
+                } else if nest.first_clutch {
+                    format!("first clutch, {:.0}% incubated", nest.progress() * 100.0)
+                } else {
+                    format!("eggs {:.0}% incubated", nest.progress() * 100.0)
+                })
+            } else if fish.nutrition_variety < POOR_DIET_VARIETY {
+                Some("poor diet".to_string())
+            } else if fish.is_conditioned() {
+                Some("in breeding condition".to_string())
+            } else {
+                fish.mate
+                    .and_then(|m| self.fish.iter().find(|f| f.id == m))
+                    .map(|mate| format!("bonded to {}", creature_name(mate.seed)))
+            },
             x: fish.x,
             y: fish.y,
         }
@@ -221,6 +429,12 @@ impl World {
             color_variant: ColorVariant::Standard,
             generation: None,
             status: self.invertebrate_status(inv),
+            stress: inv.stress,
+            nutrition_variety: None,
+            note: inv
+                .is_alive()
+                .then(|| self.water_concern(&inv.species_id))
+                .flatten(),
             x: inv.x,
             y: inv.y,
         }
@@ -231,6 +445,78 @@ impl World {
 mod tests {
     use super::*;
     use crate::sim::entities::Sickness;
+
+    #[test]
+    fn statuses_map_from_behaviour_with_a_tooltip_each() {
+        let mut world = World::with_seed(80, 24, 7);
+        let angel = world
+            .fish
+            .iter()
+            .position(|f| f.species_id == "angelfish")
+            .unwrap();
+        let cases = [
+            (Activity::Resting { left: 5.0 }, Status::Resting),
+            (Activity::Sifting { left: 5.0 }, Status::Sifting),
+            (
+                Activity::AirGulp {
+                    rising: true,
+                    left: 5.0,
+                },
+                Status::AirGulp,
+            ),
+            (Activity::Hiding { left: 5.0 }, Status::Hiding),
+            (Activity::GuardingNest, Status::GuardingNest),
+            (
+                Activity::Territorial {
+                    intruder: 1,
+                    left: 1.0,
+                },
+                Status::Territorial,
+            ),
+            (
+                Activity::Hunting {
+                    prey: CreatureRef::Fish(1),
+                    secs: 0.0,
+                },
+                Status::AmbushHunting,
+            ),
+        ];
+        for (activity, status) in cases {
+            world.fish[angel].activity = activity;
+            assert_eq!(world.fish_status(&world.fish[angel]), status);
+            assert!(status.tooltip().len() > 20, "{status:?} needs a tooltip");
+        }
+        // A guppy is an opportunist, not an ambush predator.
+        world.spawn_fish("guppy", LifeStage::Adult, ColorVariant::Standard);
+        let guppy = world.fish.len() - 1;
+        world.fish[guppy].activity = world.fish[angel].activity;
+        assert_eq!(world.fish_status(&world.fish[guppy]), Status::Hunting);
+        assert_eq!(Status::AirGulp.label(), "Air Gulp");
+        assert_eq!(Status::GuardingNest.label(), "Guarding Nest");
+    }
+
+    #[test]
+    fn clicking_picks_the_nearest_creature() {
+        let mut world = World::with_seed(80, 24, 8);
+        let (x, y) = (world.fish[2].x, world.fish[2].y);
+        for (k, f) in world.fish.iter_mut().enumerate() {
+            if k != 2 {
+                f.x = 70.0;
+                f.y = 2.0;
+            }
+        }
+        for inv in &mut world.invertebrates {
+            inv.x = 70.0;
+            inv.y = 2.0;
+        }
+        world.fish[2].x = x.clamp(10.0, 50.0);
+        let (x, y) = (world.fish[2].x, y);
+        assert_eq!(
+            world.creature_at(x + 1.0, y),
+            Some(CreatureRef::Fish(world.fish[2].id))
+        );
+        assert_eq!(world.creature_at(x + 20.0, (y + 8.0) % 20.0), None);
+    }
 
     #[test]
     fn names_are_stable_and_varied() {
