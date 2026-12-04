@@ -6,10 +6,29 @@
 //! position is clamped to that size so a shrinking terminal can never put an
 //! entity out of bounds.
 
+pub mod breeding;
+pub mod care;
+#[allow(dead_code)] // TOML config file loading is not wired yet.
+pub mod config;
+pub mod entities;
+pub mod flora;
+pub mod inspect;
+pub mod invertebrates;
+pub mod predation;
+pub mod storage;
+
 use std::time::Duration;
 
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
+
+use crate::content::ContentRegistry;
+use crate::sim::breeding::Heart;
+use crate::sim::care::{Bubble, FoodFlake, Notice, Waste};
+use crate::sim::config::SimulationConfig;
+use crate::sim::entities::{ColorVariant, Fish, LifeStage, Obstacle, StepContext};
+use crate::sim::flora::Plant;
+use crate::sim::invertebrates::{AlgaePatch, EggClutch, Invertebrate};
 
 /// Simulation ticks per second.
 pub const DEFAULT_TICK_RATE: u32 = 10;
@@ -25,35 +44,6 @@ const TEMP_MAX: f32 = 28.0;
 /// Water quality lost per tick with no maintenance (100% → 0% in ~2.8 hours).
 const QUALITY_DECAY_PER_TICK: f32 = 0.001;
 
-/// Roughly one seaweed plant per this many columns.
-const SEAWEED_SPACING: u16 = 7;
-
-/// A single seaweed plant rooted in the substrate.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Seaweed {
-    /// Column the plant was planted in.
-    pub home_x: u16,
-    /// Column of the root after clamping to the current tank width.
-    pub x: u16,
-    /// Number of segments the plant would like to have.
-    pub max_height: u16,
-    /// Number of segments that currently fit in the tank.
-    pub height: u16,
-    /// Offset into the sway cycle so plants don't move in lockstep.
-    pub phase: f32,
-}
-
-impl Seaweed {
-    /// The glyph for a segment (0 = bottom) at the given tick.
-    ///
-    /// Adjacent segments are offset in phase, so the `(`/`)` pattern ripples
-    /// upward along the plant over time.
-    pub fn segment_glyph(&self, segment: u16, tick: u64) -> char {
-        let t = tick as f32 * 0.25 + self.phase + segment as f32 * 0.7;
-        if t.sin() >= 0.0 { ')' } else { '(' }
-    }
-}
-
 /// The whole tank.
 #[derive(Debug)]
 pub struct World {
@@ -67,34 +57,158 @@ pub struct World {
     pub temperature: f32,
     /// Water quality, 0.0..=100.0.
     pub water_quality: f32,
-    pub seaweed: Vec<Seaweed>,
-    /// Column up to which seaweed has been planted.
-    planted_to: u16,
+    pub config: SimulationConfig,
+    pub registry: ContentRegistry,
+    pub fish: Vec<Fish>,
+    /// Cleaner invertebrates: snails and shrimp.
+    pub invertebrates: Vec<Invertebrate>,
+    /// Algae patches growing on the glass and substrate.
+    pub algae: Vec<AlgaePatch>,
+    /// Snail egg clutches incubating on the glass.
+    pub egg_clutches: Vec<EggClutch>,
+    pub obstacles: Vec<Obstacle>,
+    /// Living aquatic plants driven by `PlantSpeciesDef` in `ContentRegistry`.
+    pub plants: Vec<Plant>,
+    /// Food flakes, sinking or settled.
+    pub food: Vec<FoodFlake>,
+    /// Fish waste, sinking or settled.
+    pub waste: Vec<Waste>,
+    /// Bubbles from the last water change.
+    pub bubbles: Vec<Bubble>,
+    /// `<3` hearts floating up from courting pairs.
+    pub hearts: Vec<Heart>,
+    /// Seconds left of the surface ripple from the last water change.
+    pub ripple_secs: f32,
+    /// Ticks until medicine can be given again.
+    pub medicine_cooldown_ticks: u64,
+    notice: Option<Notice>,
+    /// Next unique entity id.
+    next_fish_id: u64,
+    /// Next unique invertebrate id.
+    next_invertebrate_id: u64,
+    /// Next unique plant id.
+    next_plant_id: u64,
+    /// Tank Points earned passively and spent in the shop.
+    pub tank_points: f64,
+    /// Column up to which starter flora has been seeded.
+    flora_seeded_to: u16,
     /// Seed for the static substrate pattern.
     substrate_seed: u64,
     rng: SmallRng,
 }
 
 impl World {
-    pub fn new(width: u16, height: u16) -> Self {
-        Self::with_seed(width, height, rand::random())
+    #[allow(dead_code)]
+    pub fn with_seed(width: u16, height: u16, seed: u64) -> Self {
+        Self::with_config_and_registry(
+            width,
+            height,
+            seed,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+        )
     }
 
-    pub fn with_seed(width: u16, height: u16, seed: u64) -> Self {
-        let mut world = Self {
+    pub fn with_config_and_registry(
+        width: u16,
+        height: u16,
+        seed: u64,
+        config: SimulationConfig,
+        registry: ContentRegistry,
+    ) -> Self {
+        let mut world = Self::empty(seed, config, registry);
+        world.resize(width, height);
+        world.spawn_starter_tank();
+        world
+    }
+
+    /// A zero-sized tank with nothing in it. Callers fill it and then
+    /// [`Self::resize`] it, which also seeds the starter flora.
+    fn empty(seed: u64, config: SimulationConfig, registry: ContentRegistry) -> Self {
+        Self {
             tick: 0,
             tick_rate: DEFAULT_TICK_RATE,
             width: 0,
             height: 0,
             temperature: TEMP_TARGET,
             water_quality: 100.0,
-            seaweed: Vec::new(),
-            planted_to: 0,
+            config: config.sanitized(),
+            registry,
+            fish: Vec::new(),
+            invertebrates: Vec::new(),
+            algae: Vec::new(),
+            egg_clutches: Vec::new(),
+            obstacles: Vec::new(),
+            plants: Vec::new(),
+            food: Vec::new(),
+            waste: Vec::new(),
+            bubbles: Vec::new(),
+            hearts: Vec::new(),
+            ripple_secs: 0.0,
+            medicine_cooldown_ticks: 0,
+            notice: None,
+            next_fish_id: 1,
+            next_invertebrate_id: 1,
+            next_plant_id: 1,
+            tank_points: 0.0,
+            flora_seeded_to: 0,
             substrate_seed: seed,
             rng: SmallRng::seed_from_u64(seed),
-        };
-        world.resize(width, height);
-        world
+        }
+    }
+
+    /// Spawn an initial mixed community of fish from the loaded registry.
+    fn spawn_starter_tank(&mut self) {
+        const STARTER_STOCK: &[(&str, LifeStage, ColorVariant)] = &[
+            ("neon_tetra", LifeStage::Fry, ColorVariant::Standard),
+            ("neon_tetra", LifeStage::Juvenile, ColorVariant::Pastel),
+            ("neon_tetra", LifeStage::Adult, ColorVariant::Standard),
+            ("angelfish", LifeStage::Adult, ColorVariant::Gold),
+            ("angelfish", LifeStage::Elder, ColorVariant::Albino),
+            (
+                "corydoras_catfish",
+                LifeStage::Juvenile,
+                ColorVariant::Standard,
+            ),
+            ("corydoras_catfish", LifeStage::Adult, ColorVariant::Pastel),
+        ];
+        for &(species_id, stage, variant) in STARTER_STOCK {
+            self.spawn_fish(species_id, stage, variant);
+        }
+
+        // A small cleanup crew so the tank has visible cleaners from the start.
+        const STARTER_CLEANERS: &[(&str, LifeStage)] = &[
+            ("mystery_snail", LifeStage::Adult),
+            ("cherry_shrimp", LifeStage::Adult),
+            ("cherry_shrimp", LifeStage::Juvenile),
+        ];
+        for &(species_id, stage) in STARTER_CLEANERS {
+            self.spawn_invertebrate(species_id, stage);
+        }
+    }
+
+    /// Spawn a fish of `species_id` into the tank, returning its id if the species exists.
+    pub fn spawn_fish(
+        &mut self,
+        species_id: &str,
+        life_stage: LifeStage,
+        color_variant: ColorVariant,
+    ) -> Option<u64> {
+        let species = self.registry.species.get(species_id)?;
+        let id = self.next_fish_id;
+        self.next_fish_id = self.next_fish_id.wrapping_add(1);
+        let fish = Fish::spawn(
+            id,
+            species,
+            life_stage,
+            color_variant,
+            self.width,
+            self.water_rows(),
+            self.tick_rate,
+            &mut self.rng,
+        );
+        self.fish.push(fish);
+        Some(id)
     }
 
     /// Wall-clock duration of one simulation tick.
@@ -112,6 +226,54 @@ impl World {
         self.temperature = (self.temperature + noise + pull).clamp(TEMP_MIN, TEMP_MAX);
 
         self.water_quality = (self.water_quality - QUALITY_DECAY_PER_TICK).clamp(0.0, 100.0);
+
+        let real_dt = 1.0 / self.tick_rate.max(1) as f32;
+        let sim_dt = real_dt * self.config.simulation_speed;
+
+        self.assign_forage_targets();
+        self.update_courtship(sim_dt);
+        self.update_predation(sim_dt);
+
+        let mut step_obstacles = self.obstacles.clone();
+        step_obstacles.extend(self.overgrowth_obstacles());
+        let ctx = StepContext {
+            tick_rate: self.tick_rate,
+            width: self.width,
+            water_rows: self.water_rows(),
+            water_quality: self.water_quality,
+            config: &self.config,
+            obstacles: &step_obstacles,
+        };
+        let mut deaths = Vec::new();
+        for fish in &mut self.fish {
+            if let Some(species) = self.registry.species.get(&fish.species_id) {
+                let was_alive = fish.is_alive();
+                fish.step(&ctx, species, &mut self.rng);
+                if let (true, Some(cause)) = (was_alive, fish.death) {
+                    deaths.push(format!(
+                        "A {} died of {}",
+                        species.name.to_lowercase(),
+                        cause.describe()
+                    ));
+                }
+            }
+        }
+        if let Some(text) = deaths.pop() {
+            let more = if deaths.is_empty() {
+                String::new()
+            } else {
+                format!(" (+{} more)", deaths.len())
+            };
+            self.notify(format!("{text}{more} — press c to net it out"));
+        }
+
+        self.eat_food();
+        self.resolve_catches();
+
+        self.step_care(sim_dt, real_dt);
+        self.step_flora(sim_dt);
+        self.step_invertebrates(sim_dt, real_dt);
+        self.step_hearts(real_dt);
     }
 
     /// Update the tank interior size and clamp every entity into it.
@@ -120,7 +282,7 @@ impl World {
     pub fn resize(&mut self, width: u16, height: u16) {
         self.width = width;
         self.height = height;
-        self.plant_seaweed();
+        self.seed_flora();
         self.clamp_entities();
     }
 
@@ -147,41 +309,16 @@ impl World {
         set[(h % set.len() as u64) as usize]
     }
 
-    /// Plant seaweed in any columns the tank has never been wide enough for.
-    ///
-    /// Plants are never removed on shrink (only clamped), so growing the
-    /// terminal back restores the same layout.
-    fn plant_seaweed(&mut self) {
-        if self.planted_to == 0 {
-            self.planted_to = self.rng.random_range(1..=SEAWEED_SPACING);
-        }
-        while self.planted_to < self.width {
-            let max_height = self.rng.random_range(3..=8);
-            let phase = self.rng.random_range(0.0..std::f32::consts::TAU);
-            let x = self.planted_to;
-            self.seaweed.push(Seaweed { home_x: x, x, max_height, height: max_height, phase });
-            self.planted_to = self
-                .planted_to
-                .saturating_add(self.rng.random_range(SEAWEED_SPACING / 2..=SEAWEED_SPACING * 3 / 2));
-        }
-    }
-
-    /// Seaweed whose root column fits in the current tank.
-    ///
-    /// Plants pushed against the right wall by a shrink are hidden rather than
-    /// drawn on top of one another.
-    pub fn visible_seaweed(&self) -> impl Iterator<Item = &Seaweed> {
-        self.seaweed.iter().filter(|w| w.x == w.home_x && w.height > 0)
-    }
-
     fn clamp_entities(&mut self) {
-        let max_x = self.width.saturating_sub(1);
         let water = self.water_rows();
-        for weed in &mut self.seaweed {
-            weed.x = weed.home_x.min(max_x);
-            // Leave the top row of water free so plants never touch the surface.
-            weed.height = weed.max_height.min(water.saturating_sub(1));
+        self.clamp_plants();
+        for fish in &mut self.fish {
+            let species = self.registry.species.get(&fish.species_id);
+            fish.clamp_to_tank(self.width, water, species);
         }
+        self.clamp_invertebrates();
+        self.clamp_particles();
+        self.clamp_hearts();
     }
 }
 
@@ -198,9 +335,35 @@ mod tests {
     use super::*;
 
     fn assert_in_bounds(world: &World) {
-        for w in &world.seaweed {
-            assert!(world.width == 0 || w.x < world.width, "x {} >= width {}", w.x, world.width);
-            assert!(w.height <= world.water_rows());
+        for p in &world.plants {
+            assert!(
+                world.width == 0 || p.x < world.width,
+                "x {} >= width {}",
+                p.x,
+                world.width
+            );
+            if let Some(def) = world.registry.plants.get(&p.species_id) {
+                assert!(p.rendered_height(def, world.water_rows()) <= world.water_rows());
+            }
+        }
+        for f in &world.fish {
+            if world.width == 0 || world.water_rows() == 0 {
+                assert_eq!(f.x, 0.0);
+                assert_eq!(f.y, 0.0);
+            } else {
+                assert!(
+                    f.x >= 0.0 && f.x <= (world.width - 1) as f32,
+                    "fish x={} outside 0..{}",
+                    f.x,
+                    world.width
+                );
+                assert!(
+                    f.y >= 0.0 && f.y <= (world.water_rows() - 1) as f32,
+                    "fish y={} outside 0..{}",
+                    f.y,
+                    world.water_rows()
+                );
+            }
         }
         assert!(world.substrate_rows() <= world.height);
     }
@@ -208,7 +371,7 @@ mod tests {
     #[test]
     fn resize_clamps_entities_at_any_size() {
         let mut world = World::with_seed(120, 40, 7);
-        assert!(!world.seaweed.is_empty());
+        assert!(!world.plants.is_empty());
         for (w, h) in [(0, 0), (1, 1), (3, 2), (0, 30), (30, 0), (200, 60), (5, 5)] {
             world.resize(w, h);
             assert_in_bounds(&world);
@@ -216,22 +379,22 @@ mod tests {
     }
 
     #[test]
-    fn seaweed_survives_shrink_and_regrow() {
+    fn plants_survive_shrink_and_regrow() {
         let mut world = World::with_seed(80, 30, 3);
-        let original = world.seaweed.clone();
+        let original = world.plants.clone();
         world.resize(10, 4);
-        assert!(world.visible_seaweed().all(|w| w.x < 10));
+        assert!(world.visible_plants().all(|p| p.x < 10));
         world.resize(80, 30);
-        assert_eq!(original, world.seaweed);
+        assert_eq!(original, world.plants);
     }
 
     #[test]
-    fn widening_plants_new_seaweed() {
+    fn widening_seeds_new_plants() {
         let mut world = World::with_seed(20, 30, 5);
-        let before = world.seaweed.len();
+        let before = world.plants.len();
         world.resize(200, 30);
-        assert!(world.seaweed.len() > before);
-        assert!(world.seaweed.iter().all(|w| w.x < 200));
+        assert!(world.plants.len() > before);
+        assert!(world.plants.iter().all(|p| p.x < 200));
     }
 
     #[test]
@@ -250,6 +413,35 @@ mod tests {
         let mut world = World::with_seed(0, 0, 9);
         world.step();
         assert_eq!(world.water_rows(), 0);
-        assert!(world.seaweed.is_empty());
+        assert!(world.plants.is_empty());
+        assert_in_bounds(&world);
+    }
+
+    #[test]
+    fn starter_tank_has_mixed_species_and_swims_in_bounds() {
+        let mut world = World::with_seed(80, 24, 13);
+        assert!(world.fish.len() >= 6);
+        let species_set: std::collections::HashSet<&str> =
+            world.fish.iter().map(|f| f.species_id.as_str()).collect();
+        assert!(species_set.contains("neon_tetra"));
+        assert!(species_set.contains("angelfish"));
+        assert!(species_set.contains("corydoras_catfish"));
+
+        let initial_positions: Vec<(f32, f32)> = world.fish.iter().map(|f| (f.x, f.y)).collect();
+        for _ in 0..200 {
+            world.step();
+            assert_in_bounds(&world);
+        }
+        let moved = world
+            .fish
+            .iter()
+            .zip(initial_positions)
+            .filter(|(f, (ix, iy))| (f.x - ix).abs() > 0.5 || (f.y - iy).abs() > 0.2)
+            .count();
+        assert_eq!(
+            moved,
+            world.fish.len(),
+            "every starter fish should swim smoothly"
+        );
     }
 }
