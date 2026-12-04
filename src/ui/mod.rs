@@ -535,7 +535,11 @@ fn draw_away(frame: &mut Frame, world: &World, report: &OfflineReport) {
 
     for (title, items, style) in [
         ("Deaths", &report.deaths, Style::new().fg(Color::LightRed)),
-        ("Growth", &report.milestones, Style::new().fg(Color::LightCyan)),
+        (
+            "Growth",
+            &report.milestones,
+            Style::new().fg(Color::LightCyan),
+        ),
     ] {
         if items.is_empty() {
             lines.push(Line::from(vec![label(title), none()]));
@@ -866,7 +870,9 @@ mod tests {
         let mut world = World::with_seed(size.width, size.height, 5);
         let mut report = world.catch_up(std::time::Duration::from_secs(30 * 3600));
         report.births = vec![("Mystery Snail".into(), 5)];
-        report.deaths = (1..=6).map(|i| format!("Fish {i} the guppy (old age)")).collect();
+        report.deaths = (1..=6)
+            .map(|i| format!("Fish {i} the guppy (old age)"))
+            .collect();
         let terminal = render_ui(100, 40, &world, &away_ui(report));
         let text = screen_text(&terminal);
         for expected in [
