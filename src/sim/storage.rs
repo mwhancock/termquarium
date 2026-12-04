@@ -2,17 +2,25 @@
 //!
 //! # The save file
 //!
-//! The whole [`World`] (fish, invertebrates, egg clutches, food and waste
-//! particles, algae, plants, decorations, Tank Points and the tick count) is
-//! written as JSON to [`save_path`], normally
+//! The whole [`World`] is written as JSON: fish (activities, pair bonds,
+//! stress, fin damage, diet and colour variants), invertebrates, snail egg
+//! clutches and fish nests, food and waste particles, algae, plants, placed
+//! hardscape, water chemistry (temperature, heater setting, quality, pH,
+//! ammonia, nitrate), the lights' clock, the active food, whether the tank is
+//! a Free-Build sandbox, Tank Points and the tick count. It is written to [`save_path`], normally
 //! `~/.local/share/termquarium/save.json`, together with the UTC Unix time it
 //! was written. The app saves every [`AUTOSAVE_INTERVAL`] and on a clean exit.
 //! Each save is written to a temporary file and renamed over the old one, so
 //! a crash mid-write can't leave a half-written save behind.
 //!
 //! Not saved: the random number generator (reseeded on load), the content
-//! registry and settings (reloaded on start-up), and short-lived visual
-//! effects (bubbles, hearts, the surface ripple and the HUD notice).
+//! registry and settings (reloaded on start-up; the save's Free-Build flag
+//! then overrides the settings' one, so a sandbox tank stays a sandbox), and
+//! short-lived visual effects (bubbles, hearts, the surface ripple, a pending
+//! startle and the HUD notice).
+//!
+//! Every field added after the first save format is `#[serde(default)]`, so
+//! older saves keep loading.
 //!
 //! A save that can't be read is moved aside rather than overwritten, so the
 //! next autosave can't destroy a tank that a later fix might recover.
@@ -29,8 +37,17 @@
 //! loses about a fifth of its water quality an hour, and most are dead within
 //! six. So while the player is away:
 //!
-//! - ageing, plant growth and spread, egg incubation and breeding run at their
-//!   live rates, so the tank visibly moves on;
+//! - ageing, plant growth, spread and overgrowth, egg incubation, nests,
+//!   breeding (pair bonds included) and invertebrate broods run at their live
+//!   rates, so the tank visibly moves on;
+//! - the heater, driftwood tannins (pH) and decorations' effects on the water
+//!   run at their live rates; the nitrogen cycle runs on the debris actually
+//!   in the tank, with ammonia released at [`AWAY_CHEMISTRY`] of its live
+//!   rate, and plants still draw ammonia and nitrate down;
+//! - fin nipping and predation run at [`AWAY_BEHAVIOR`] and
+//!   [`AWAY_PREDATION`] of their live rates. Hunters only take fry and young
+//!   invertebrates (nothing is stalked while nobody watches), and cover in
+//!   the tank hides most of those;
 //! - metabolism (hunger and waste), stress damage, algae and the whole course
 //!   of an illness run slower (the `AWAY_*` constants), and creatures pick at
 //!   algae and biofilm, so hunger tops out at [`AWAY_PACE`]'s cap: they come
@@ -39,8 +56,9 @@
 //!   nears [`AWAY_WATER_FLOOR`], a neglected-but-stable level it never drops
 //!   below on its own. Plants and cleaners can still lift it.
 //!
-//! Fish don't hunt while nobody is watching, and leftover flakes go to the
-//! hungriest fish before they rot.
+//! Leftover flakes go to the hungriest fish before they rot.
+//!
+//! Every multiplier in [`SimulationConfig`] applies on top of the away rates.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -54,11 +72,12 @@ use rand::RngExt;
 use rand::rngs::SmallRng;
 use serde::{Deserialize, Serialize};
 
-use crate::content::{self, ContentRegistry, FishSpeciesDef, Food};
-use crate::sim::breeding::ready_to_breed;
-use crate::sim::care::{
-    self, FLAKE_NUTRITION, FOOD_DECOMPOSE_SECS, FORAGE_HUNGER, FoodFlake, MAX_WASTE,
-    WASTE_DECOMPOSE_SECS, Waste,
+use crate::content::{self, ContentRegistry, FishSpeciesDef, FoodKind};
+use crate::sim::breeding::{bonds_for_life, compatible_mates, pair_fertility, ready_to_breed};
+use crate::sim::care::{self, FORAGE_HUNGER, FoodParticle, MAX_WASTE, WASTE_DECOMPOSE_SECS, Waste};
+use crate::sim::chemistry::{
+    HEATER_DEFAULT_C, HEATER_MAX_C, HEATER_MIN_C, HEATER_RATE_C_PER_HOUR, comfort_stress,
+    is_bottom_dweller,
 };
 use crate::sim::config::SimulationConfig;
 use crate::sim::entities::{
@@ -69,10 +88,12 @@ use crate::sim::hardscape::{PH_MAX, PH_MIN, PH_NEUTRAL, PlacedDecoration};
 use crate::sim::inspect::creature_name;
 use crate::sim::invertebrates::{
     self, ALGAE_NUTRITION, ALGAE_SPAWN_CHANCE_PER_SEC, AlgaePatch, EggClutch, InvEvent,
-    Invertebrate, InvertebrateKind, MAX_ALGAE, MAX_TANK_POINTS, SNAIL_EGG_INCUBATION_HOURS,
-    WASTE_NUTRITION, clutch_column, rand_f32,
+    Invertebrate, MAX_ALGAE, MAX_TANK_POINTS, SNAIL_EGG_INCUBATION_HOURS, WASTE_NUTRITION,
+    clutch_column, rand_f32,
 };
-use crate::sim::{QUALITY_DECAY_PER_TICK, TEMP_MAX, TEMP_MIN, TEMP_TARGET, World};
+use crate::sim::nesting::FishNest;
+use crate::sim::nutrition::{appetite, meal_value};
+use crate::sim::{QUALITY_DECAY_PER_TICK, TEMP_MAX, TEMP_MIN, World};
 
 /// File name of the save inside the data directory.
 pub const SAVE_FILE_NAME: &str = "save.json";
@@ -112,6 +133,13 @@ pub const AWAY_WATER_FLOOR: f32 = 30.0;
 const AWAY_ALGAE: f32 = 0.5;
 /// Tank Points earned.
 const AWAY_TANK_POINTS: f64 = 0.5;
+/// Ammonia released by rotting debris (the biofilter still runs at its
+/// live rate).
+pub const AWAY_CHEMISTRY: f32 = 0.5;
+/// Fin nipping and other tankmate squabbles.
+pub const AWAY_BEHAVIOR: f32 = 0.5;
+/// Hunting fry and young invertebrates.
+pub const AWAY_PREDATION: f32 = 0.5;
 
 /// How often a grazer finds and clears any one algae patch: times per hour,
 /// per point of its `algae_per_hour` cleaning rating. Stands in for the live
@@ -133,6 +161,10 @@ fn default_nitrate() -> f32 {
     5.0
 }
 
+fn default_heater() -> f32 {
+    HEATER_DEFAULT_C
+}
+
 fn default_next_id() -> u64 {
     1
 }
@@ -149,6 +181,8 @@ struct SaveFile<'a> {
     width: u16,
     height: u16,
     temperature: f32,
+    #[serde(default = "default_heater")]
+    heater_setpoint: f32,
     water_quality: f32,
     #[serde(default = "default_ph")]
     ph: f32,
@@ -168,13 +202,33 @@ struct SaveFile<'a> {
     fish: Cow<'a, [Fish]>,
     invertebrates: Cow<'a, [Invertebrate]>,
     egg_clutches: Cow<'a, [EggClutch]>,
-    food: Cow<'a, [FoodFlake]>,
+    food: Cow<'a, [FoodParticle]>,
     waste: Cow<'a, [Waste]>,
     algae: Cow<'a, [AlgaePatch]>,
     plants: Cow<'a, [Plant]>,
     decorations: Cow<'a, [Obstacle]>,
     #[serde(default)]
     placed_decorations: Cow<'a, [PlacedDecoration]>,
+    #[serde(default)]
+    nests: Cow<'a, [FishNest]>,
+    /// Seconds into the tank lights' day. Older saves start mid-morning.
+    #[serde(default = "default_clock")]
+    clock_secs: f32,
+    /// Recent average temperature, for spotting swings. Older saves use the
+    /// current temperature.
+    #[serde(default)]
+    temp_baseline: Option<f32>,
+    /// The food `f` drops. Older saves start on flakes.
+    #[serde(default)]
+    active_food: FoodKind,
+    /// Whether the tank is a Free-Build sandbox. Older saves keep whatever
+    /// the settings say.
+    #[serde(default)]
+    free_build: Option<bool>,
+}
+
+fn default_clock() -> f32 {
+    crate::sim::daylight::START_CLOCK_SECS
 }
 
 /// Just enough of a save to check its version before parsing the rest.
@@ -192,7 +246,8 @@ impl<'a> SaveFile<'a> {
             tick_rate: world.tick_rate,
             width: world.width,
             height: world.height,
-            temperature: world.temperature,
+            temperature: world.temperature_c,
+            heater_setpoint: world.heater_setpoint_c,
             water_quality: world.water_quality,
             ph: world.ph,
             ammonia: world.ammonia,
@@ -214,6 +269,11 @@ impl<'a> SaveFile<'a> {
             plants: Cow::Borrowed(&world.plants),
             decorations: Cow::Borrowed(&world.obstacles),
             placed_decorations: Cow::Borrowed(&world.decorations),
+            nests: Cow::Borrowed(&world.nests),
+            clock_secs: world.clock_secs,
+            temp_baseline: Some(world.temp_baseline_c),
+            active_food: world.active_food,
+            free_build: Some(world.config.free_build),
         }
     }
 
@@ -223,7 +283,10 @@ impl<'a> SaveFile<'a> {
         let mut world = World::empty(rand::random(), config, registry);
         world.tick = self.tick;
         world.tick_rate = self.tick_rate.max(1);
-        world.temperature = finite_or(self.temperature, TEMP_TARGET).clamp(TEMP_MIN, TEMP_MAX);
+        world.temperature_c =
+            finite_or(self.temperature, HEATER_DEFAULT_C).clamp(TEMP_MIN, TEMP_MAX);
+        world.heater_setpoint_c =
+            finite_or(self.heater_setpoint, HEATER_DEFAULT_C).clamp(HEATER_MIN_C, HEATER_MAX_C);
         world.water_quality = finite_or(self.water_quality, 100.0).clamp(0.0, 100.0);
         world.ph = finite_or(self.ph, PH_NEUTRAL).clamp(PH_MIN, PH_MAX);
         world.ammonia = finite_or(self.ammonia, 0.0).clamp(0.0, 8.0);
@@ -243,6 +306,17 @@ impl<'a> SaveFile<'a> {
         world.fish = self.fish.into_owned();
         world.invertebrates = self.invertebrates.into_owned();
         world.egg_clutches = self.egg_clutches.into_owned();
+        world.nests = self.nests.into_owned();
+        world.temp_baseline_c = self
+            .temp_baseline
+            .filter(|t| t.is_finite())
+            .map_or(world.temperature_c, |t| t.clamp(TEMP_MIN, TEMP_MAX));
+        world.active_food = self.active_food;
+        if let Some(free_build) = self.free_build {
+            world.config.free_build = free_build;
+        }
+        world.clock_secs =
+            finite_or(self.clock_secs, default_clock()).rem_euclid(crate::sim::daylight::DAY_SECS);
         world.food = self.food.into_owned();
         world.waste = self.waste.into_owned();
         world.algae = self.algae.into_owned();
@@ -416,14 +490,30 @@ pub struct OfflineReport {
     /// Newborns as `(species name, count)`, in order of first birth.
     pub births: Vec<(String, usize)>,
     /// One line per creature that died, in order, e.g.
-    /// "Pippins the neon tetra (illness)".
+    /// "Pippins the neon tetra (illness)" or "a guppy fry (eaten by Bubbles
+    /// the angelfish)".
     pub deaths: Vec<String>,
+    /// How many of those deaths were creatures eaten by tankmates.
+    pub eaten: usize,
+    /// Fin nips landed by fin-nipping tankmates.
+    pub fins_nipped: usize,
     /// Life stages reached, e.g. "Bubbles the angelfish became an elder".
     pub milestones: Vec<String>,
     pub water_before: f32,
     pub water_after: f32,
+    pub ph_before: f32,
+    pub ph_after: f32,
+    pub ammonia_before: f32,
+    pub ammonia_after: f32,
+    pub nitrate_before: f32,
+    pub nitrate_after: f32,
     pub plants_before: usize,
     pub plants_after: usize,
+    /// Summed growth of every plant, before and after.
+    pub plant_growth_before: f32,
+    pub plant_growth_after: f32,
+    /// Plants grown past the height that wants trimming, on return.
+    pub plants_overgrown: usize,
     pub algae_before: usize,
     pub algae_after: usize,
     pub tank_points_earned: f64,
@@ -434,6 +524,26 @@ impl OfflineReport {
     pub fn capped(&self) -> bool {
         self.simulated < self.away
     }
+
+    /// How much the plants grew overall, in percent (0 for an empty tank).
+    pub fn plant_growth_percent(&self) -> f32 {
+        if self.plant_growth_before > 0.0 {
+            let pct = (self.plant_growth_after / self.plant_growth_before - 1.0) * 100.0;
+            if pct.is_finite() { pct } else { 0.0 }
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Summed growth of every plant in the tank.
+fn total_plant_growth(world: &World) -> f32 {
+    world
+        .plants
+        .iter()
+        .map(|p| p.growth)
+        .filter(|g| g.is_finite())
+        .sum()
 }
 
 /// Running record of a catch-up, turned into an [`OfflineReport`] at the end.
@@ -444,10 +554,16 @@ struct AwayLog {
     /// Species id and count, in order of first birth.
     births: Vec<(String, usize)>,
     deaths: Vec<String>,
+    eaten: usize,
+    fins_nipped: usize,
     /// Life stage of every creature alive when catch-up began.
     stages: HashMap<CreatureRef, LifeStage>,
     water: f32,
+    ph: f32,
+    ammonia: f32,
+    nitrate: f32,
     plants: usize,
+    plant_growth: f32,
     algae: usize,
     tank_points: f64,
 }
@@ -469,9 +585,15 @@ impl AwayLog {
             invertebrate_mark: world.next_invertebrate_id,
             births: Vec::new(),
             deaths: Vec::new(),
+            eaten: 0,
+            fins_nipped: 0,
             stages: fish.chain(invertebrates).collect(),
             water: world.water_quality,
+            ph: world.ph,
+            ammonia: world.ammonia,
+            nitrate: world.nitrate,
             plants: world.plants.len(),
+            plant_growth: total_plant_growth(world),
             algae: world.algae.len(),
             tank_points: world.tank_points,
         }
@@ -501,6 +623,11 @@ impl AwayLog {
 
     fn death(&mut self, who: String, cause: DeathCause) {
         self.deaths.push(format!("{who} ({})", cause.describe()));
+    }
+
+    fn eaten(&mut self, meal: String, hunter: String) {
+        self.deaths.push(format!("{meal} (eaten by {hunter})"));
+        self.eaten += 1;
     }
 
     fn finish(self, world: &World, away: Duration, simulated: Duration) -> OfflineReport {
@@ -540,11 +667,22 @@ impl AwayLog {
                 .map(|(id, count)| (species_name(world, &id), count))
                 .collect(),
             deaths: self.deaths,
+            eaten: self.eaten,
+            fins_nipped: self.fins_nipped,
             milestones,
             water_before: self.water,
             water_after: world.water_quality,
+            ph_before: self.ph,
+            ph_after: world.ph,
+            ammonia_before: self.ammonia,
+            ammonia_after: world.ammonia,
+            nitrate_before: self.nitrate,
+            nitrate_after: world.nitrate,
             plants_before: self.plants,
             plants_after: world.plants.len(),
+            plant_growth_before: self.plant_growth,
+            plant_growth_after: total_plant_growth(world),
+            plants_overgrown: world.overgrown_plant_count(),
             algae_before: self.algae,
             algae_after: world.algae.len(),
             tank_points_earned: (world.tank_points - self.tank_points).max(0.0),
@@ -619,6 +757,9 @@ impl World {
         self.hearts.clear();
         self.bubbles.clear();
         self.ripple_secs = 0.0;
+        self.startle_pending = false;
+        // The water has had hours to settle: no "sudden swing" on return.
+        self.temp_baseline_c = self.temperature_c;
         log.finish(self, away, simulated)
     }
 
@@ -627,10 +768,12 @@ impl World {
     fn step_away(&mut self, dt: f32, real_dt: f32, ticks: u64, log: &mut AwayLog) {
         self.tick = self.tick.wrapping_add(ticks);
         self.medicine_cooldown_ticks = self.medicine_cooldown_ticks.saturating_sub(ticks);
-        self.settle_temperature(ticks);
+        self.settle_temperature(dt);
+        self.advance_clock(dt);
         let water_before = self.water_quality;
 
         self.fish_away(dt, ticks, log);
+        self.forget_lost_mates();
         self.breed_fish_away(dt);
         if self.width == 0 || self.water_rows() == 0 {
             // As in live play, nothing but fish survives a tank with no water.
@@ -642,11 +785,24 @@ impl World {
             self.algae_away(dt, real_dt);
             self.invertebrates_away(dt, ticks);
             self.hatch_clutches(dt);
+            self.nests_away(dt);
         }
+        // Count newborns before anything can eat them.
         log.tally_births(self);
+        for (hunter, meal) in self.hunt_away(dt, AWAY_PREDATION) {
+            log.eaten(meal, hunter);
+        }
+        log.fins_nipped += self.nip_away(dt, AWAY_BEHAVIOR);
         self.bury_invertebrates(log);
 
+        // Plants grow (and overgrow) and draw down nitrate; driftwood
+        // leaches tannins; the biofilter works through the ammonia.
         self.step_flora(dt);
+        self.step_decorations(dt, 0.0);
+        self.cycle_nitrogen(
+            dt.max(0.0) / 3600.0,
+            self.config.waste_growth * AWAY_CHEMISTRY,
+        );
         self.stabilise_water(dt);
         self.foul_water_away(water_before, dt, ticks);
 
@@ -654,30 +810,54 @@ impl World {
         self.tank_points = (self.tank_points + earned).min(MAX_TANK_POINTS);
     }
 
-    /// Over a minute the live random walk is dominated by its pull toward
-    /// the target, leaving only a little jitter.
-    fn settle_temperature(&mut self, ticks: u64) {
-        let pull = 1.0 - 0.99f32.powf(ticks as f32);
-        let jitter = self.rng.random_range(-0.1..=0.1);
-        self.temperature = (self.temperature + (TEMP_TARGET - self.temperature) * pull + jitter)
-            .clamp(TEMP_MIN, TEMP_MAX);
+    /// The heater brings the water toward its setting at its live rate over
+    /// `dt` sim seconds, leaving only a little jitter.
+    fn settle_temperature(&mut self, dt: f32) {
+        let reach = HEATER_RATE_C_PER_HOUR * dt.max(0.0) / 3600.0;
+        let gap = self.heater_setpoint_c - self.temperature_c;
+        let jitter = self.rng.random_range(-0.05..=0.05);
+        let next = self.temperature_c + gap.clamp(-reach, reach) + jitter;
+        if next.is_finite() {
+            self.temperature_c = next.clamp(TEMP_MIN, TEMP_MAX);
+        }
     }
 
     /// Age, feed and sicken every fish; corpses float up to wait for the net.
     fn fish_away(&mut self, dt: f32, ticks: u64, log: &mut AwayLog) {
         let water_rows = self.water_rows();
-        let ctx = StepContext {
-            tick_rate: self.tick_rate,
-            width: self.width,
-            water_rows,
-            water_quality: self.water_quality,
-            config: &self.config,
-            obstacles: &[],
-            stress_reduction: 0.0,
-        };
-        for fish in &mut self.fish {
+        let chemistry = self.chemistry();
+        let social: Vec<f32> = self
+            .fish
+            .iter()
+            .map(|f| {
+                self.registry
+                    .species
+                    .get(&f.species_id)
+                    .map_or(0.0, |d| self.social_stress(f, d))
+            })
+            .collect();
+        for (idx, fish) in self.fish.iter_mut().enumerate() {
             let Some(species) = self.registry.species.get(&fish.species_id) else {
                 continue;
+            };
+            let ctx = StepContext {
+                social_stress: social[idx],
+                obstacles: &[],
+                stress_reduction: 0.0,
+                comfort_stress: comfort_stress(
+                    &species.stats,
+                    is_bottom_dweller(&species.movement),
+                    &chemistry,
+                )
+                .0,
+                flock: Default::default(),
+                ..StepContext::new(
+                    self.tick_rate,
+                    self.width,
+                    water_rows,
+                    self.water_quality,
+                    &self.config,
+                )
             };
             if !fish.is_alive() {
                 let (_, _, surface, _) =
@@ -704,6 +884,8 @@ impl World {
 
     /// Any two ready fish of a species find each other within a minute, so
     /// pair them up regardless of where they are and roll the live odds.
+    /// Pair-bonding species stay faithful: a bonded fish only breeds with
+    /// its mate, and singles pair with singles.
     fn breed_fish_away(&mut self, dt: f32) {
         if dt <= 0.0 || self.config.breeding_rate <= 0.0 {
             return;
@@ -719,10 +901,31 @@ impl World {
             })
             .collect();
         ready.sort_by(|&a, &b| self.fish[a].species_id.cmp(&self.fish[b].species_id));
-        let pairs: Vec<(usize, usize)> = ready
-            .chunk_by(|&a, &b| self.fish[a].species_id == self.fish[b].species_id)
-            .flat_map(|group| group.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b)))
-            .collect();
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for group in ready.chunk_by(|&a, &b| self.fish[a].species_id == self.fish[b].species_id) {
+            let bonds = self
+                .registry
+                .species
+                .get(&self.fish[group[0]].species_id)
+                .is_some_and(bonds_for_life);
+            let mut used = vec![false; group.len()];
+            for x in 0..group.len() {
+                if used[x] {
+                    continue;
+                }
+                let a = &self.fish[group[x]];
+                // A bonded mate first, then anyone compatible.
+                let partner = (x + 1..group.len())
+                    .filter(|&y| !used[y])
+                    .filter(|&y| !bonds || compatible_mates(a, &self.fish[group[y]]))
+                    .min_by_key(|&y| a.mate != Some(self.fish[group[y]].id));
+                if let Some(y) = partner {
+                    used[x] = true;
+                    used[y] = true;
+                    pairs.push((group[x], group[y]));
+                }
+            }
+        }
         for (i, j) in pairs {
             let Some(def) = self.registry.species.get(&self.fish[i].species_id) else {
                 continue;
@@ -730,7 +933,9 @@ impl World {
             if self.tank_room() < 2 || self.species_room(def) < 2 {
                 continue;
             }
-            let rate = def.breeding.chance_per_hour * self.config.breeding_rate;
+            let rate = def.breeding.chance_per_hour
+                * self.config.breeding_rate
+                * pair_fertility(&self.fish[i], &self.fish[j]);
             let p = (1.0 - (-rate * hours).exp()).clamp(0.0, 1.0);
             if p > 0.0 && self.rng.random_bool(f64::from(p)) {
                 self.spawn_brood(i, j);
@@ -768,11 +973,11 @@ impl World {
             }
         }
 
-        for flake in &mut self.food {
-            settle_away(&mut flake.y, &mut flake.settled_secs, bottom, dt);
+        for food in &mut self.food {
+            food.float_secs = 0.0;
+            settle_away(&mut food.y, &mut food.settled_secs, bottom, dt);
         }
-        self.food
-            .retain(|f| f.settled_secs.is_none_or(|s| s < FOOD_DECOMPOSE_SECS));
+        self.food.retain(|f| !f.is_decomposed());
         for waste in &mut self.waste {
             settle_away(&mut waste.y, &mut waste.settled_secs, bottom, dt);
         }
@@ -784,29 +989,31 @@ impl World {
         }
     }
 
-    /// Hungry flake-eaters finish off any flakes left in the tank, hungriest
-    /// first, before the flakes can rot.
+    /// Hungry fish finish off any food left in the tank that they eat,
+    /// hungriest first, before it can rot.
     fn feed_leftovers_away(&mut self) {
-        while !self.food.is_empty() {
+        let mut i = 0;
+        while i < self.food.len() {
+            let kind = self.food[i].kind;
+            let registry = &self.registry;
             let hungriest = self
                 .fish
                 .iter_mut()
-                .filter(|f| {
-                    f.is_alive()
-                        && f.hunger > FORAGE_HUNGER
-                        && self
-                            .registry
-                            .species
-                            .get(&f.species_id)
-                            .is_some_and(|s| s.diet.contains(&Food::Flakes))
+                .filter(|f| f.is_alive() && f.hunger > FORAGE_HUNGER)
+                .filter_map(|f| {
+                    let def = registry.species.get(&f.species_id)?;
+                    let fit = appetite(def, kind, f.hunger)?;
+                    Some((f, fit))
                 })
-                .max_by(|a, b| a.hunger.total_cmp(&b.hunger));
-            let Some(fish) = hungriest else {
-                break;
+                .max_by(|a, b| a.0.hunger.total_cmp(&b.0.hunger));
+            let Some((fish, fit)) = hungriest else {
+                i += 1;
+                continue;
             };
-            self.food.pop();
-            fish.hunger = (fish.hunger - FLAKE_NUTRITION).max(0.0);
-            fish.starving_secs = 0.0;
+            fish.eat(kind, fit, meal_value(self.food[i].props().nutrition, fit));
+            if self.food[i].take_bite() {
+                self.food.swap_remove(i);
+            }
         }
     }
 
@@ -831,6 +1038,7 @@ impl World {
         let hours = dt / 3600.0;
         let water_rows = self.water_rows();
         let bottom = f32::from(water_rows - 1);
+        let chemistry = self.chemistry();
         let mut events = Vec::new();
         for (i, inv) in self.invertebrates.iter_mut().enumerate() {
             let Some(def) = self.registry.species.get(&inv.species_id) else {
@@ -849,7 +1057,9 @@ impl World {
                 &mut self.rng,
             );
             inv.grow_older(ticks, self.tick_rate, def);
-            inv.metabolise(dt, def, self.water_quality, AWAY_PACE);
+            let comfort =
+                comfort_stress(&def.stats, is_bottom_dweller(&def.movement), &chemistry).0;
+            inv.metabolise(dt, def, self.water_quality, comfort, AWAY_PACE);
             if inv.check_death(self.tick_rate, def) {
                 continue;
             }
@@ -877,7 +1087,7 @@ impl World {
             }
             let parent = &self.invertebrates[i];
             match event {
-                InvEvent::SnailClutch { eggs } => {
+                InvEvent::Clutch { eggs } => {
                     let y = if self.rng.random_bool(0.5) {
                         0
                     } else {
@@ -893,7 +1103,7 @@ impl World {
                         seed: parent.seed,
                     });
                 }
-                InvEvent::ShrimpBrood { eggs } => {
+                InvEvent::Brood { eggs } => {
                     let (species_id, x) = (parent.species_id.clone(), parent.x);
                     for _ in 0..eggs {
                         let dx = rand_f32(&mut self.rng, -1.5, 1.5);
@@ -971,61 +1181,64 @@ impl Fish {
     }
 }
 
-/// What a cleaner finds to eat over `hours` while nobody is watching. Snails
-/// graze algae; shrimp scavenge settled flakes, then waste.
+/// What a cleaner finds to eat over `hours` while nobody is watching. It
+/// starts on any settled food it likes; then grazers graze algae and
+/// scavengers pick up waste.
 fn forage_away(
     inv: &mut Invertebrate,
     def: &FishSpeciesDef,
     hours: f32,
     algae: &mut Vec<AlgaePatch>,
-    food: &mut Vec<FoodFlake>,
+    food: &mut Vec<FoodParticle>,
     waste: &mut Vec<Waste>,
     rng: &mut SmallRng,
 ) {
     let pace = inv.life_stage.speed_scale();
-    match inv.kind {
-        InvertebrateKind::Snail => {
-            if !def.diet.contains(&Food::Algae) {
-                return;
-            }
-            // A snail that finds a patch stays until it's gone, as in live play.
-            let visits = def.cleaning.algae_per_hour * GRAZE_VISITS_PER_RATING * pace * hours;
-            let p = f64::from(1.0 - (-visits).exp()).clamp(0.0, 1.0);
-            algae.retain(|patch| {
-                let found = rng.random_bool(p);
-                if found {
-                    inv.hunger = (inv.hunger - patch.growth.max(0.0) * ALGAE_NUTRITION).max(0.0);
-                }
-                !found
-            });
+    let rating = def.cleaning.algae_per_hour + def.cleaning.waste_per_hour;
+    let bites = random_round(rating * SCAVENGE_PER_RATING * pace * hours, rng);
+    for _ in 0..bites {
+        let Some((idx, fit)) = food.iter().enumerate().find_map(|(i, f)| {
+            f.settled_secs
+                .and(appetite(def, f.kind, inv.hunger))
+                .map(|fit| (i, fit))
+        }) else {
+            break;
+        };
+        inv.eat(&mut food[idx], fit);
+        if food[idx].bites == 0 {
+            food.swap_remove(idx);
         }
-        InvertebrateKind::Shrimp => {
-            let meals = def.cleaning.waste_per_hour * SCAVENGE_PER_RATING * pace * hours;
-            for _ in 0..random_round(meals, rng) {
-                let flake = def
-                    .diet
-                    .contains(&Food::Flakes)
-                    .then(|| food.iter().position(|f| f.settled_secs.is_some()))
-                    .flatten();
-                if let Some(idx) = flake {
-                    food.swap_remove(idx);
-                    inv.hunger = (inv.hunger - invertebrates::FLAKE_NUTRITION).max(0.0);
-                    continue;
-                }
-                let particle = def
-                    .diet
-                    .contains(&Food::Waste)
-                    .then(|| waste.iter().position(|w| w.settled_secs.is_some()))
-                    .flatten();
-                let Some(idx) = particle else {
-                    break;
-                };
-                waste.swap_remove(idx);
-                inv.hunger = (inv.hunger - WASTE_NUTRITION).max(0.0);
+    }
+    if let Some(fit) = def.diet_profile.grazing_fit() {
+        // A grazer that finds a patch stays until it's gone, as in live play.
+        let rating = def.cleaning.algae_per_hour.max(MIN_AWAY_RATING);
+        let visits = rating * GRAZE_VISITS_PER_RATING * pace * hours;
+        let p = f64::from(1.0 - (-visits).exp()).clamp(0.0, 1.0);
+        algae.retain(|patch| {
+            let found = rng.random_bool(p);
+            if found {
+                let value = meal_value(patch.growth.max(0.0) * ALGAE_NUTRITION, fit);
+                inv.hunger = (inv.hunger - value).max(0.0);
             }
+            !found
+        });
+    }
+    if def.diet_profile.scavenges_detritus {
+        let rating = def.cleaning.waste_per_hour.max(MIN_AWAY_RATING);
+        let meals = rating * SCAVENGE_PER_RATING * pace * hours;
+        for _ in 0..random_round(meals, rng) {
+            let Some(idx) = waste.iter().position(|w| w.settled_secs.is_some()) else {
+                break;
+            };
+            waste.swap_remove(idx);
+            inv.hunger = (inv.hunger - WASTE_NUTRITION).max(0.0);
         }
     }
 }
+
+/// Grazing or scavenging rate assumed for a species whose `cleaning` rating
+/// for it is zero.
+const MIN_AWAY_RATING: f32 = 0.2;
 
 /// Run a creature's waste timer down by `dt` and drop a settled particle at
 /// column `x` each time it runs out, `per_hour` on average.
@@ -1074,6 +1287,7 @@ fn settle_away(y: &mut f32, settled_secs: &mut Option<f32>, bottom: f32, dt: f32
 mod tests {
     use super::*;
     use crate::sim::care::Waste;
+    use crate::sim::entities::ColorVariant;
 
     const HOUR: Duration = Duration::from_secs(3600);
 
@@ -1095,9 +1309,25 @@ mod tests {
     fn assert_sane(world: &World) {
         let finite = |v: f32, what: &str| assert!(v.is_finite(), "{what} = {v}");
         finite(world.water_quality, "water_quality");
-        finite(world.temperature, "temperature");
+        finite(world.temperature_c, "temperature");
+        finite(world.temp_baseline_c, "temp baseline");
+        finite(world.ph, "pH");
+        finite(world.ammonia, "ammonia");
+        finite(world.nitrate, "nitrate");
+        finite(world.clock_secs, "clock");
+        assert!((PH_MIN..=PH_MAX).contains(&world.ph), "pH {}", world.ph);
+        assert!(
+            (0.0..=8.0).contains(&world.ammonia),
+            "NH3 {}",
+            world.ammonia
+        );
+        assert!(
+            (0.0..=80.0).contains(&world.nitrate),
+            "NO3 {}",
+            world.nitrate
+        );
         assert!((0.0..=100.0).contains(&world.water_quality));
-        assert!((TEMP_MIN..=TEMP_MAX).contains(&world.temperature));
+        assert!((TEMP_MIN..=TEMP_MAX).contains(&world.temperature_c));
         assert!(world.tank_points.is_finite() && world.tank_points >= 0.0);
         assert!(world.tank_points <= MAX_TANK_POINTS);
         let (max_x, bottom) = (
@@ -1115,6 +1345,12 @@ mod tests {
                 (f.starving_secs, "fish starving_secs"),
                 (f.waste_timer, "fish waste_timer"),
                 (f.breed_cooldown, "fish breed_cooldown"),
+                (f.hunt_cooldown, "fish hunt_cooldown"),
+                (f.behavior_cooldown, "fish behavior_cooldown"),
+                (f.kin_grace_secs, "fish kin_grace_secs"),
+                (f.stress, "fish stress"),
+                (f.fin_damage, "fish fin_damage"),
+                (f.nutrition_variety, "fish nutrition_variety"),
             ] {
                 finite(v, what);
             }
@@ -1147,6 +1383,20 @@ mod tests {
         }
         for clutch in &world.egg_clutches {
             finite(clutch.incubate_secs, "clutch timer");
+        }
+        for nest in &world.nests {
+            finite(nest.incubate_secs, "nest timer");
+            finite(nest.guard_left.unwrap_or(0.0), "nest guard");
+        }
+        let ids: std::collections::HashSet<u64> = world.fish.iter().map(|f| f.id).collect();
+        for f in &world.fish {
+            if let Some(mate) = f.mate {
+                assert!(
+                    ids.contains(&mate),
+                    "fish {} bonded to missing {mate}",
+                    f.id
+                );
+            }
         }
         for plant in &world.plants {
             finite(plant.growth, "plant growth");
@@ -1186,7 +1436,7 @@ mod tests {
         for seed in 0..8 {
             let mut world = World::with_seed(80, 24, seed);
             // Leave some food and waste about, as a real session would.
-            world.feed();
+            world.feed(crate::content::FoodKind::Flakes);
             let bottom = f32::from(world.water_rows() - 1);
             for i in 0..10u16 {
                 world.waste.push(Waste {
@@ -1347,7 +1597,7 @@ mod tests {
         for fish in &mut world.fish {
             fish.hunger = 80.0;
         }
-        world.feed();
+        world.feed(crate::content::FoodKind::Flakes);
         assert!(!world.food.is_empty());
         world.catch_up(Duration::from_secs(120));
         assert!(world.food.is_empty());
@@ -1412,7 +1662,12 @@ mod tests {
         for _ in 0..500 {
             world.step();
         }
-        world.feed();
+        world.feed(crate::content::FoodKind::Flakes);
+        world.feed(crate::content::FoodKind::Wafers);
+        world.adjust_heater(3);
+        world.fish[0].stress = 42.0;
+        world.fish[0].nutrition_variety = 33.0;
+        world.fish[0].diet.conditioning = 50.0;
         world.tank_points = 123.5;
         world.obstacles.push(Obstacle {
             x: 10.0,
@@ -1437,7 +1692,9 @@ mod tests {
         assert_eq!(loaded.tick, world.tick);
         assert_eq!((loaded.width, loaded.height), (world.width, world.height));
         assert_eq!(loaded.water_quality, world.water_quality);
-        assert_eq!(loaded.temperature, world.temperature);
+        assert_eq!(loaded.temperature_c, world.temperature_c);
+        assert_eq!(loaded.heater_setpoint_c, world.heater_setpoint_c);
+        assert_eq!(loaded.ammonia, world.ammonia);
         assert_eq!(loaded.tank_points, world.tank_points);
         assert_eq!(loaded.fish, world.fish);
         assert_eq!(loaded.egg_clutches, world.egg_clutches);
@@ -1460,6 +1717,78 @@ mod tests {
         };
         assert_eq!(strip(&loaded), strip(&world));
         cleanup(&path);
+    }
+
+    #[test]
+    fn saves_from_before_food_types_and_the_heater_still_load() {
+        let path = scratch_path("pre-food-types");
+        let mut world = World::with_seed(80, 24, 15);
+        world.feed(crate::content::FoodKind::Flakes);
+        save(&world, &path, 1_700_000_000).unwrap();
+
+        // Strip everything this version added, as an older build wrote it.
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("heater_setpoint");
+        for food in json["food"].as_array_mut().unwrap() {
+            let food = food.as_object_mut().unwrap();
+            for key in ["kind", "float_secs", "bites"] {
+                food.remove(key);
+            }
+        }
+        for fish in json["fish"].as_array_mut().unwrap() {
+            let fish = fish.as_object_mut().unwrap();
+            for key in ["stress", "nutrition_variety", "diet", "growth_lag_ticks"] {
+                fish.remove(key);
+            }
+        }
+        for inv in json["invertebrates"].as_array_mut().unwrap() {
+            inv.as_object_mut().unwrap().remove("stress");
+        }
+        fs::write(&path, json.to_string()).unwrap();
+
+        let (loaded, _) = load(
+            &path,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+        )
+        .unwrap()
+        .expect("an older save still loads");
+        assert_eq!(loaded.heater_setpoint_c, HEATER_DEFAULT_C);
+        assert!(!loaded.food.is_empty());
+        assert!(
+            loaded
+                .food
+                .iter()
+                .all(|f| f.kind == crate::content::FoodKind::Flakes && f.bites == 1)
+        );
+        for fish in &loaded.fish {
+            assert_eq!(fish.stress, 0.0);
+            assert_eq!(
+                fish.nutrition_variety,
+                crate::sim::nutrition::DEFAULT_VARIETY
+            );
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn away_fish_feel_the_water_and_the_heater_still_works() {
+        let mut world = World::with_seed(80, 24, 16);
+        world.adjust_heater(-10);
+        world.catch_up(2 * HOUR);
+        assert!(
+            (world.temperature_c - HEATER_MIN_C).abs() < 0.3,
+            "the water should have cooled to the heater setting: {}",
+            world.temperature_c
+        );
+        // Angelfish like it warm, so a 20 °C tank stresses them.
+        let angel = world
+            .fish
+            .iter()
+            .find(|f| f.is_alive() && f.species_id == "angelfish")
+            .expect("an angelfish survived two hours");
+        assert!(angel.stress > 50.0, "angelfish stress {}", angel.stress);
     }
 
     #[test]
@@ -1571,5 +1900,448 @@ mod tests {
         );
         assert!(!restored.can_save);
         assert!(restored.warning.is_some());
+    }
+
+    // ── Complete v1 state and offline catch-up ──────────────────────────────
+
+    /// A save written by the last release before behaviours, nests, food
+    /// types, pair bonds and the active food were saved.
+    const LEGACY_SAVE: &str = include_str!("testdata/save_v1_before_behaviors.json");
+
+    /// A tank with every kind of state set away from its default.
+    fn busy_world() -> World {
+        let mut world = World::with_seed(80, 24, 40);
+        for _ in 0..300 {
+            world.step();
+        }
+        world.place_decoration("driftwood", 50).unwrap();
+        world.feed(FoodKind::Bloodworms);
+        world.active_food = FoodKind::Veggie;
+        world.config.free_build = true;
+        world.adjust_heater(2);
+        world.temperature_c = 24.3;
+        world.temp_baseline_c = 24.9;
+        world.ph = 6.7;
+        world.ammonia = 0.6;
+        world.nitrate = 23.0;
+        world.water_quality = 81.5;
+        world.clock_secs = 12_345.0;
+        world.tank_points = 77.25;
+        world.medicine_cooldown_ticks = 40;
+        let ids: Vec<u64> = world.fish.iter().map(|f| f.id).collect();
+        {
+            let f = &mut world.fish[0];
+            f.mate = Some(ids[1]);
+            f.fin_damage = 35.0;
+            f.stress = 22.0;
+            f.territory = Some((12.0, 6.0));
+            f.clutches_laid = 2;
+            f.behavior_cooldown = 9.0;
+            f.color_variant = crate::sim::entities::ColorVariant::Albino;
+        }
+        world.fish[1].mate = Some(ids[0]);
+        world.nests.push(FishNest {
+            species_id: world.fish[0].species_id.clone(),
+            x: 20.0,
+            y: 10.0,
+            parents: [ids[0], ids[1]],
+            eggs: 12,
+            incubate_secs: 30.0,
+            guard_left: None,
+            first_clutch: true,
+            variants: [world.fish[0].color_variant, world.fish[1].color_variant],
+            generation: 1,
+        });
+        world.egg_clutches.push(EggClutch {
+            x: 5,
+            y: 0,
+            species_id: "mystery_snail".into(),
+            eggs: 6,
+            incubate_secs: 100.0,
+            total_secs: SNAIL_EGG_INCUBATION_HOURS * 3600.0,
+            seed: 9,
+        });
+        world.add_algae_patch();
+        world
+    }
+
+    #[test]
+    fn the_complete_tank_state_round_trips_through_save_json() {
+        let path = scratch_path("complete-state");
+        let world = busy_world();
+        save(&world, &path, 1_700_000_000).unwrap();
+
+        // Settings are reloaded separately on start-up; the save's own
+        // Free-Build flag wins over them.
+        let (loaded, _) = load(
+            &path,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+        )
+        .unwrap()
+        .expect("a save was written");
+        assert_eq!(loaded.tick, world.tick);
+        assert_eq!(loaded.tick_rate, world.tick_rate);
+        assert_eq!(loaded.temperature_c, world.temperature_c);
+        assert_eq!(loaded.heater_setpoint_c, world.heater_setpoint_c);
+        assert_eq!(loaded.temp_baseline_c, world.temp_baseline_c);
+        assert_eq!(loaded.water_quality, world.water_quality);
+        assert_eq!(loaded.ph, world.ph);
+        assert_eq!(loaded.ammonia, world.ammonia);
+        assert_eq!(loaded.nitrate, world.nitrate);
+        assert_eq!(loaded.clock_secs, world.clock_secs);
+        assert_eq!(loaded.tank_points, world.tank_points);
+        assert_eq!(
+            loaded.medicine_cooldown_ticks,
+            world.medicine_cooldown_ticks
+        );
+        assert_eq!(loaded.active_food, FoodKind::Veggie);
+        assert!(loaded.config.free_build, "sandbox state is saved");
+        assert_eq!(loaded.fish, world.fish, "behaviour, bonds, fins, variants");
+        assert_eq!(loaded.nests, world.nests);
+        assert_eq!(loaded.egg_clutches, world.egg_clutches);
+        assert_eq!(loaded.plants, world.plants);
+        assert_eq!(loaded.decorations, world.decorations);
+        assert_eq!(loaded.obstacles, world.obstacles);
+        assert_eq!(loaded.food, world.food);
+        assert_eq!(loaded.waste, world.waste);
+        assert_eq!(loaded.algae, world.algae);
+        assert_eq!(
+            (loaded.next_fish_id, loaded.next_invertebrate_id),
+            (world.next_fish_id, world.next_invertebrate_id)
+        );
+        assert_eq!(
+            (loaded.next_plant_id, loaded.next_decor_id),
+            (world.next_plant_id, world.next_decor_id)
+        );
+        assert_eq!(loaded.flora_seeded_to, world.flora_seeded_to);
+        assert_eq!(loaded.substrate_seed, world.substrate_seed);
+        assert_eq!(loaded.invertebrates.len(), world.invertebrates.len());
+        assert_sane(&loaded);
+
+        // Saving what was loaded writes the same file again.
+        let again = scratch_path("complete-state-again");
+        save(&loaded, &again, 1_700_000_000).unwrap();
+        let (reloaded, _) = load(
+            &again,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&again).unwrap(),
+            {
+                save(&reloaded, &again, 1_700_000_000).unwrap();
+                fs::read_to_string(&again).unwrap()
+            },
+            "save -> load -> save is stable"
+        );
+        cleanup(&path);
+        cleanup(&again);
+    }
+
+    #[test]
+    fn a_save_from_the_previous_release_loads_with_defaults_and_catches_up() {
+        let path = scratch_path("legacy");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, LEGACY_SAVE).unwrap();
+        let config = SimulationConfig {
+            free_build: true,
+            ..Default::default()
+        };
+        let (mut world, saved_at) = load(&path, config, ContentRegistry::builtin())
+            .unwrap()
+            .expect("the old save still loads");
+        assert_eq!(saved_at, 1_700_000_000);
+        assert!(!world.fish.is_empty() && !world.plants.is_empty());
+        assert_eq!(world.active_food, FoodKind::Flakes, "new field defaults");
+        assert!(world.config.free_build, "no saved flag keeps the settings'");
+        assert!(world.nests.is_empty());
+        for fish in &world.fish {
+            assert_eq!(fish.mate, None);
+            assert_eq!(fish.fin_damage, 0.0);
+            assert_eq!(fish.territory, None);
+        }
+        assert_eq!(world.temp_baseline_c, world.temperature_c);
+        assert_sane(&world);
+
+        let report = world.catch_up(8 * HOUR);
+        assert_eq!(report.simulated, 8 * HOUR);
+        assert_sane(&world);
+        // And restore() handles it end to end.
+        let restored = restore(
+            Some(&path),
+            100,
+            30,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+            1_700_000_000 + 5 * 3600,
+        );
+        assert!(restored.warning.is_none(), "{:?}", restored.warning);
+        assert!(restored.report.is_some());
+        assert_sane(&restored.world);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_busy_tank_catches_up_for_days_without_panics_or_nans() {
+        let config = SimulationConfig {
+            offline_catchup_cap_hours: 24 * 4,
+            ..Default::default()
+        };
+        for seed in 0..4 {
+            let mut world = busy_world();
+            world.config = config.clone();
+            world.substrate_seed = seed;
+            let report = world.catch_up(96 * HOUR);
+            assert_sane(&world);
+            for v in [
+                report.water_after,
+                report.ph_after,
+                report.ammonia_after,
+                report.nitrate_after,
+                report.plant_growth_after,
+                report.plant_growth_percent(),
+            ] {
+                assert!(v.is_finite(), "seed {seed}: report value {v}");
+            }
+            assert!(report.tank_points_earned.is_finite());
+            assert!(world.temp_baseline_c == world.temperature_c);
+            for _ in 0..1_000 {
+                world.step();
+            }
+            assert_sane(&world);
+        }
+    }
+
+    #[test]
+    fn driftwood_softens_the_water_while_away() {
+        let mut world = World::with_seed(80, 24, 41);
+        world.decorations.clear();
+        world.ph = PH_NEUTRAL;
+        world.place_decoration("driftwood", 30).unwrap();
+        let report = world.catch_up(24 * HOUR);
+        assert_eq!(report.ph_before, PH_NEUTRAL);
+        assert!(
+            report.ph_after < 6.9 && report.ph_after >= PH_MIN,
+            "tannins should lower pH while away: {}",
+            report.ph_after
+        );
+
+        // With no hardscape the buffer pulls an acidic tank back to neutral.
+        let mut bare = World::with_seed(80, 24, 41);
+        bare.decorations.clear();
+        bare.ph = 6.0;
+        bare.catch_up(24 * HOUR);
+        assert!(bare.ph > 6.5, "pH buffered back toward 7: {}", bare.ph);
+    }
+
+    #[test]
+    fn the_nitrogen_cycle_runs_while_away_and_follows_waste_growth() {
+        let dirty = |waste_growth: f32| {
+            let config = SimulationConfig {
+                waste_growth,
+                ..Default::default()
+            };
+            let mut world =
+                World::with_config_and_registry(80, 24, 42, config, ContentRegistry::builtin());
+            world.plants.clear();
+            world.ammonia = 0.0;
+            world.nitrate = 5.0;
+            let bottom = f32::from(world.water_rows() - 1);
+            for i in 0..60u16 {
+                world.waste.push(Waste {
+                    x: f32::from(i),
+                    y: bottom,
+                    settled_secs: Some(0.0),
+                });
+            }
+            let report = world.catch_up(HOUR);
+            assert_sane(&world);
+            report
+        };
+        let report = dirty(1.0);
+        assert!(
+            report.ammonia_after > 0.05,
+            "rotting waste releases ammonia"
+        );
+        assert!(
+            report.nitrate_after > report.nitrate_before,
+            "biofilter makes nitrate"
+        );
+        let off = dirty(0.0);
+        assert!(off.ammonia_after < report.ammonia_after * 0.5);
+        assert!(off.nitrate_after < report.nitrate_after);
+    }
+
+    #[test]
+    fn plants_grow_and_overgrow_while_away() {
+        let mut world = World::with_seed(80, 24, 43);
+        let report = world.catch_up(24 * HOUR);
+        assert!(report.plant_growth_after > report.plant_growth_before);
+        assert!(report.plant_growth_percent() > 0.0);
+        assert_eq!(report.plants_overgrown, world.overgrown_plant_count());
+    }
+
+    /// A tank with no cover, a hungry adult angelfish, and exposed fry.
+    fn hunting_ground(predation_enabled: bool) -> World {
+        let config = SimulationConfig {
+            predation_enabled,
+            breeding_rate: 0.0,
+            ..Default::default()
+        };
+        let mut world =
+            World::with_config_and_registry(80, 24, 44, config, ContentRegistry::builtin());
+        world.fish.clear();
+        world.invertebrates.clear();
+        world.plants.clear();
+        world.decorations.clear();
+        world.obstacles.clear();
+        let angel = world
+            .spawn_fish("angelfish", LifeStage::Adult, ColorVariant::Standard)
+            .unwrap();
+        for _ in 0..8 {
+            world.spawn_fish("guppy", LifeStage::Fry, ColorVariant::Standard);
+        }
+        for _ in 0..3 {
+            world.spawn_fish("neon_tetra", LifeStage::Adult, ColorVariant::Standard);
+        }
+        let hunter = world.fish.iter_mut().find(|f| f.id == angel).unwrap();
+        hunter.hunger = 75.0;
+        world
+    }
+
+    #[test]
+    fn hungry_hunters_take_exposed_fry_while_away() {
+        let mut eaten = 0;
+        for seed in 0..4 {
+            let mut world = hunting_ground(true);
+            world.rng = rand::SeedableRng::seed_from_u64(seed);
+            let report = world.catch_up(6 * HOUR);
+            assert_sane(&world);
+            eaten += report.eaten;
+            assert!(
+                report
+                    .deaths
+                    .iter()
+                    .filter(|d| d.contains("eaten by"))
+                    .count()
+                    == report.eaten
+            );
+            // Grown fish are never stalked while nobody watches.
+            assert!(
+                report
+                    .deaths
+                    .iter()
+                    .all(|d| !d.starts_with("a neon tetra ("))
+            );
+        }
+        assert!(eaten > 0, "hungry angelfish should catch some exposed fry");
+
+        let mut safe = hunting_ground(false);
+        let report = safe.catch_up(6 * HOUR);
+        assert_eq!(report.eaten, 0, "predation can be turned off");
+    }
+
+    #[test]
+    fn fin_nippers_keep_nipping_while_away() {
+        let mut world = World::with_seed(80, 24, 45);
+        world.fish.clear();
+        let mut def = world.registry.species.get("neon_tetra").unwrap().clone();
+        def.id = "nippy_tetra".into();
+        def.social.fin_nipper = true;
+        world.registry.species.insert_for_test(def);
+        for _ in 0..4 {
+            world.spawn_fish("nippy_tetra", LifeStage::Adult, ColorVariant::Standard);
+        }
+        for _ in 0..2 {
+            world.spawn_fish("angelfish", LifeStage::Adult, ColorVariant::Standard);
+        }
+        let report = world.catch_up(6 * HOUR);
+        assert_sane(&world);
+        assert!(report.fins_nipped > 0, "nippers should go after the angels");
+        // Without any long-finned tankmate there is nobody to nip.
+        world.fish.retain(|f| f.species_id == "nippy_tetra");
+        assert_eq!(world.catch_up(6 * HOUR).fins_nipped, 0);
+    }
+
+    #[test]
+    fn bonded_pairs_stay_faithful_while_away() {
+        let config = SimulationConfig {
+            breeding_rate: 50.0,
+            predation_enabled: false,
+            offline_catchup_cap_hours: 72,
+            ..Default::default()
+        };
+        let mut world =
+            World::with_config_and_registry(100, 30, 46, config, ContentRegistry::builtin());
+        world.fish.clear();
+        // Angelfish bond for life; this strain has room for a family.
+        let mut def = world.registry.species.get("angelfish").unwrap().clone();
+        def.id = "pair_angel".into();
+        def.max_population = 0;
+        def.breeding.chance_per_hour = 2.0;
+        assert!(bonds_for_life(&def));
+        world.registry.species.insert_for_test(def);
+        let ids: Vec<u64> = (0..4)
+            .filter_map(|_| {
+                world.spawn_fish("pair_angel", LifeStage::Adult, ColorVariant::Standard)
+            })
+            .collect();
+        let pairs = [(ids[0], ids[3]), (ids[1], ids[2])];
+        for &(a, b) in &pairs {
+            world.fish.iter_mut().find(|f| f.id == a).unwrap().mate = Some(b);
+            world.fish.iter_mut().find(|f| f.id == b).unwrap().mate = Some(a);
+        }
+        for f in &mut world.fish {
+            f.hunger = 0.0;
+            f.breed_cooldown = 0.0;
+        }
+        // ids[3] won't breed again, so its mate ids[0] must stay single.
+        world
+            .fish
+            .iter_mut()
+            .find(|f| f.id == ids[3])
+            .unwrap()
+            .breed_cooldown = 1e9;
+        // Short enough that the pairs are still fed enough to breed.
+        let report = world.catch_up(4 * HOUR);
+        assert!(
+            world
+                .fish
+                .iter()
+                .all(|f| f.parents.is_none_or(|p| !p.contains(&ids[0]))),
+            "a bonded fish whose mate can't breed must not pair with another"
+        );
+        assert_sane(&world);
+        for &(a, b) in &pairs {
+            let mate_of = |id| world.fish.iter().find(|f| f.id == id).and_then(|f| f.mate);
+            let both_alive = [a, b]
+                .iter()
+                .all(|&id| world.fish.iter().any(|f| f.id == id && f.is_alive()));
+            if both_alive {
+                assert_eq!(mate_of(a), Some(b));
+                assert_eq!(mate_of(b), Some(a));
+            }
+        }
+        // Every fry has one of the two bonded pairs as parents.
+        for fry in world.fish.iter().filter(|f| f.parents.is_some()) {
+            let mut p = fry.parents.unwrap();
+            p.sort();
+            assert!(
+                pairs.iter().any(|&(a, b)| {
+                    let mut q = [a, b];
+                    q.sort();
+                    p == q
+                }),
+                "fry parents {p:?} break a pair bond"
+            );
+        }
+        assert!(
+            report.births.iter().any(|(id, _)| id.contains("ngel")) || !world.nests.is_empty(),
+            "the faithful pair should breed: {:?}",
+            report.births
+        );
     }
 }
