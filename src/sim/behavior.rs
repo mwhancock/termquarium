@@ -50,13 +50,9 @@ use rand::rngs::SmallRng;
 use crate::content::{ActivityCycle, FishSpeciesDef, SocialMode, SpeciesClass};
 use crate::sim::World;
 use crate::sim::daylight::LightPhase;
-use crate::sim::entities::{Activity, Fish, Flock, LifeStage, valid_bounds};
+use crate::sim::entities::{Activity, Fish, Flock, LifeStage, sprite_extent, valid_bounds};
 use crate::sim::nesting::TERRITORY_RADIUS;
 use crate::sim::nutrition::meal_value;
-
-/// Neighbours closer than this push apart.
-const PERSONAL_SPACE: f32 = 1.6;
-const SEPARATION_PUSH: f32 = 1.2;
 
 /// Air gulps come this many times more often in oxygen-starved water than
 /// in clean water.
@@ -187,6 +183,21 @@ fn hide_stress(shyness: f32) -> f32 {
     70.0 - 40.0 * shyness.clamp(0.0, 1.0)
 }
 
+/// The push on a fish offset `(nx, ny)` from a neighbour, measured in
+/// separation radii: full strength on top of it, fading smoothly to nothing
+/// at the edge of the ellipse. `tie` picks a side when the two coincide.
+fn repulsion(nx: f32, ny: f32, tie: f32) -> (f32, f32) {
+    let d = nx.hypot(ny);
+    if d >= 1.0 {
+        return (0.0, 0.0);
+    }
+    if d <= 0.001 {
+        return (tie, 0.0);
+    }
+    let push = 1.0 - d;
+    (nx / d * push, ny / d * push)
+}
+
 /// The group size below which a fish of this species feels exposed.
 fn safe_group(def: &FishSpeciesDef) -> u8 {
     def.social.min_comfort_group_size.max(SAFE_SCHOOL)
@@ -246,6 +257,22 @@ impl World {
         self.fish.iter().map(|f| self.flock_of(f)).collect()
     }
 
+    /// The horizontal and vertical room a fish of this species and age wants
+    /// from its own kind. `(0, 0)` means none.
+    fn separation_radii(&self, def: &FishSpeciesDef, stage: LifeStage) -> (f32, f32) {
+        let (w, h, _, _) = sprite_extent(Some(def), stage);
+        // A sprite-sized gap and a little water between neighbours.
+        let (mut rx, mut ry) = (f32::from(w) + 1.0, f32::from(h) + 0.5);
+        if let Some(r) = def.social.separation_radius {
+            // Given for adults; smaller fry shrink in proportion.
+            let (adult_w, ..) = sprite_extent(Some(def), LifeStage::Adult);
+            let x = r * rx / (f32::from(adult_w) + 1.0);
+            (rx, ry) = (x, ry * x / rx);
+        }
+        let scale = self.config.separation_scale.max(0.0);
+        (rx * scale, ry * scale)
+    }
+
     /// One fish's [`Flock`].
     pub fn flock_of(&self, fish: &Fish) -> Flock {
         let mut flock = Flock::default();
@@ -265,6 +292,7 @@ impl World {
             return flock;
         }
         let radius = def.social.school_radius;
+        let own = self.separation_radii(def, fish.life_stage);
         let (mut n, mut cx, mut cy, mut hx, mut hy, mut sx, mut sy) =
             (0u8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         for other in &self.fish {
@@ -273,6 +301,16 @@ impl World {
             }
             let (dx, dy) = (fish.x - other.x, fish.y - other.y);
             let d = dx.hypot(dy);
+            // Separation has its own reach, which may exceed the school's.
+            let theirs = self.separation_radii(def, other.life_stage);
+            let (rx, ry) = ((own.0 + theirs.0) * 0.5, (own.1 + theirs.1) * 0.5);
+            if rx > 0.0 && ry > 0.0 {
+                // Which way to part two fish on exactly the same spot.
+                let tie = if fish.id < other.id { -1.0 } else { 1.0 };
+                let (px, py) = repulsion(dx / rx, dy / ry, tie);
+                sx += px;
+                sy += py;
+            }
             if d > radius {
                 continue;
             }
@@ -281,18 +319,18 @@ impl World {
             cy += other.y;
             hx += other.vx;
             hy += other.vy;
-            if d < PERSONAL_SPACE && d > 0.001 {
-                let push = (PERSONAL_SPACE - d) * SEPARATION_PUSH;
-                sx += dx / d * push;
-                sy += dy / d * push;
-            }
         }
         if n > 0 {
             let k = f32::from(n);
             flock.neighbors = n;
             flock.center = (cx / k, cy / k);
             flock.heading = (hx / k, hy / k);
-            flock.separation = (sx, sy);
+        }
+        // A crowd pushes no harder than a single fish on top of us.
+        let strength = sx.hypot(sy).max(1.0);
+        flock.separation = (sx / strength, sy / strength);
+        if own.0 > 0.0 {
+            flock.spacing = own.0;
         }
         flock
     }
@@ -1122,7 +1160,15 @@ impl World {
             .filter_map(|o| o.activity_target)
             .find(|t| (t.0 - fish.x).hypot(t.1 - fish.y) <= REST_GROUP_RADIUS)?;
         let side = if rng.random_bool(0.5) { 1.0 } else { -1.0 };
-        Some((gx + side * rng.random_range(1.5..=3.0), gy))
+        // Far enough along that the two sprites stay readable.
+        let room = self
+            .registry
+            .species
+            .get(&fish.species_id)
+            .map_or(1.5, |d| {
+                self.separation_radii(d, fish.life_stage).0.max(1.5)
+            });
+        Some((gx + side * rng.random_range(room..=room + 1.5), gy))
     }
 
     /// Where a fish out of its active hours sleeps: a nocturnal fish under
@@ -1470,6 +1516,88 @@ mod tests {
         run(&mut world, 2_000, |w| night += resting(w, "guppy"));
         assert_eq!(day, 0, "guppies don't perch, so they only rest at night");
         assert!(night > 2_000, "guppies should sleep at night ({night})");
+    }
+
+    /// Share of schoolmate pairs whose sprites sit largely on top of each
+    /// other, over a long run, with separation at `scale`.
+    /// Also returns the mean number of schoolmates in range.
+    fn overlap_share(scale: f32) -> (f32, f32) {
+        let mut world = tank(&[("neon_tetra", 8)]);
+        world.config.separation_scale = scale;
+        let (mut close, mut pairs) = (0u32, 0u32);
+        let mut company = 0u32;
+        run(&mut world, 3_000, |w| {
+            company += w
+                .flocks()
+                .iter()
+                .map(|f| u32::from(f.neighbors))
+                .sum::<u32>();
+            for (i, a) in w.fish.iter().enumerate() {
+                for b in &w.fish[i + 1..] {
+                    pairs += 1;
+                    close += u32::from((a.x - b.x).abs() < 2.0 && (a.y - b.y).abs() < 0.75);
+                }
+            }
+        });
+        (
+            close as f32 / pairs as f32,
+            company as f32 / (3_000.0 * 8.0),
+        )
+    }
+
+    #[test]
+    fn separation_spreads_a_school_without_breaking_it_up() {
+        let ((without, _), (with, company)) = (overlap_share(0.0), overlap_share(1.0));
+        println!("overlap {without:.4} -> {with:.4}, schoolmates {company:.2}");
+        assert!(with < without * 0.6, "{with} vs {without}");
+        assert!(company >= 3.0, "the school broke up: {company}");
+    }
+
+    #[test]
+    fn stacked_fish_part_smoothly_and_stay_in_the_tank() {
+        let mut world = tank(&[("neon_tetra", 6)]);
+        let def = world.registry.species.get("neon_tetra").unwrap().clone();
+        let (min_x, max_x, min_y, max_y) = crate::sim::entities::valid_bounds(
+            world.width,
+            world.water_rows(),
+            Some(&def),
+            LifeStage::Adult,
+        );
+        // All on one spot, in a corner.
+        for f in &mut world.fish {
+            (f.x, f.y, f.vx, f.vy) = (min_x, min_y, 0.0, 0.0);
+        }
+        let first = world.flock_of(&world.fish[0]).separation;
+        assert!(
+            first.0.hypot(first.1) <= 1.0001 && first.0 != 0.0,
+            "{first:?}"
+        );
+        run(&mut world, 600, |w| {
+            for f in &w.fish {
+                assert!((min_x..=max_x).contains(&f.x) && (min_y..=max_y).contains(&f.y));
+            }
+        });
+        let (a, rest) = world.fish.split_first().unwrap();
+        assert!(rest.iter().any(|b| (a.x - b.x).hypot(a.y - b.y) > 1.0));
+    }
+
+    #[test]
+    fn separation_fades_to_nothing_and_can_be_turned_off() {
+        assert_eq!(super::repulsion(1.0, 0.0, 1.0), (0.0, 0.0));
+        assert!(super::repulsion(0.99, 0.0, 1.0).0 < 0.02);
+        let mut world = tank(&[("neon_tetra", 2)]);
+        for f in &mut world.fish {
+            (f.x, f.y) = (30.0, 8.0);
+        }
+        let mut def = world.registry.species.get("neon_tetra").unwrap().clone();
+        def.social.separation_radius = Some(0.0);
+        world.registry.species.insert_for_test(def.clone());
+        assert_eq!(world.flock_of(&world.fish[0]).separation, (0.0, 0.0));
+        // Its reach is not limited by the school radius.
+        (def.social.separation_radius, def.social.school_radius) = (Some(8.0), 1.0);
+        world.registry.species.insert_for_test(def);
+        world.fish[1].x = 35.0;
+        assert!(world.flock_of(&world.fish[0]).separation.0 < 0.0);
     }
 
     #[test]

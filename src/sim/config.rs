@@ -69,6 +69,9 @@ pub struct SimulationConfig {
     pub sickness_chance: f32,
     /// How often mature pairs breed.
     pub breeding_rate: f32,
+    /// Scales how much room schooling fish give each other (every species'
+    /// separation radius). `0` lets them overlap freely.
+    pub separation_scale: f32,
     /// Whether predator species hunt smaller fish.
     pub predation_enabled: bool,
     /// Most time simulated on start-up to catch up on time spent closed.
@@ -91,6 +94,7 @@ impl Default for SimulationConfig {
             algae_growth: 1.0,
             sickness_chance: 1.0,
             breeding_rate: 1.0,
+            separation_scale: 1.0,
             predation_enabled: true,
             offline_catchup_cap_hours: 24,
             target_temperature_c: HEATER_DEFAULT_C,
@@ -129,6 +133,7 @@ impl SimulationConfig {
             algae_growth: fix(self.algae_growth, d.algae_growth),
             sickness_chance: fix(self.sickness_chance, d.sickness_chance),
             breeding_rate: fix(self.breeding_rate, d.breeding_rate),
+            separation_scale: fix(self.separation_scale, d.separation_scale),
             target_temperature_c: if self.target_temperature_c.is_finite() {
                 self.target_temperature_c.clamp(HEATER_MIN_C, HEATER_MAX_C)
             } else {
@@ -193,6 +198,7 @@ mod tests {
             algae_growth: 0.0,
             sickness_chance: 0.1,
             breeding_rate: 3.0,
+            separation_scale: 1.5,
             predation_enabled: false,
             offline_catchup_cap_hours: 72,
             target_temperature_c: 27.5,

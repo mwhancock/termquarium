@@ -14,8 +14,9 @@
 #                           activity_cycle, bottom_sifter, perch_on_hardscape,
 #                           surface_air_gulper, air_gulp_interval_ticks,
 #                           shyness, stress_glass_surf_threshold
-#   [species.social]        social_mode, school_radius, min_comfort_group_size,
-#                           territorial_aggression, fin_nipper, long_finned
+#   [species.social]        social_mode, school_radius, separation_radius,
+#                           min_comfort_group_size, territorial_aggression,
+#                           fin_nipper, long_finned
 #   [species.diet_profile]  staple_foods, supplemental_foods, tolerated_foods,
 #                           grazes_tank_algae, scavenges_detritus
 #   [species.predation]     size_class, predation_style,

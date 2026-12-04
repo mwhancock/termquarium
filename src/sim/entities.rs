@@ -142,9 +142,6 @@ impl Activity {
     }
 }
 
-/// Chance a climber already on the glass picks its next spot on the same pane.
-const STAY_ON_GLASS_CHANCE: f64 = 0.8;
-
 /// What a fish's own kind nearby are doing, gathered by the world each tick
 /// so schooling and shoaling fish can steer with their group.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -155,8 +152,10 @@ pub struct Flock {
     pub center: (f32, f32),
     /// Their mean velocity.
     pub heading: (f32, f32),
-    /// A push away from any neighbour that is too close.
+    /// A push away from neighbours that are too close, at most length 1.
     pub separation: (f32, f32),
+    /// The horizontal room this fish wants from its own kind.
+    pub spacing: f32,
     /// Where a bonded mate is, if it is alive.
     pub mate: Option<(f32, f32)>,
 }
@@ -451,6 +450,13 @@ pub struct Fish {
 
 /// Horizontal velocity deadzone before flipping `facing`, preventing rapid flicker.
 const FACING_HYSTERESIS: f32 = 0.25;
+/// Top separation push, as a share of cruising speed...
+const SEPARATION_STRENGTH: f32 = 0.6;
+/// ...and how much of it acts vertically, where fish move more slowly.
+const SEPARATION_VERTICAL: f32 = 0.6;
+
+/// Chance a climber already on the glass picks its next spot on the same pane.
+const STAY_ON_GLASS_CHANCE: f64 = 0.8;
 
 /// Maximum sub-step duration (seconds) so high `simulation_speed` stays numerically stable.
 const MAX_SUBSTEP_DT: f32 = 0.25;
@@ -921,11 +927,25 @@ impl Fish {
         let mut desired_vy = (to_y / dist) * cruise * vertical_scale * approach;
 
         // Schooling and shoaling: while just cruising, blend in the group's
-        // heading, close on its centre and keep a little personal space.
+        // heading and close on its centre.
         if !foraging {
             let (dvx, dvy) = self.flocking(species, &ctx.flock, cruise);
             desired_vx = desired_vx * self.flock_keep(species, &ctx.flock) + dvx;
             desired_vy = desired_vy * self.flock_keep(species, &ctx.flock) + dvy;
+        }
+
+        // Keep personal space, again only while just cruising: food and
+        // activities may bring fish together. Fade the push out against the
+        // glass so it never presses a fish into the edge of the tank.
+        if !foraging {
+            let (sx, sy) = ctx.flock.separation;
+            let room = |push: f32, pos: f32, min: f32, max: f32| {
+                let gap = if push < 0.0 { pos - min } else { max - pos };
+                push * gap.clamp(0.0, 1.0)
+            };
+            let strength = SEPARATION_STRENGTH * cruise;
+            desired_vx += room(sx, self.x, min_x, max_x) * strength;
+            desired_vy += room(sy, self.y, min_y, max_y) * strength * SEPARATION_VERTICAL;
         }
 
         // Sick fish swim sluggishly and erratically.
@@ -1106,13 +1126,14 @@ impl Fish {
     /// Extra steering toward a school, shoal or bonded mate.
     fn flocking(&self, species: &FishSpeciesDef, flock: &Flock, cruise: f32) -> (f32, f32) {
         let mut out = (0.0, 0.0);
-        let toward = |(tx, ty): (f32, f32), weight: f32, leash: f32| {
+        // Pull starts `slack` cells out and reaches full strength `ramp` later.
+        let toward = |(tx, ty): (f32, f32), weight: f32, slack: f32, ramp: f32| {
             let (dx, dy) = (tx - self.x, ty - self.y);
             let d = dx.hypot(dy);
             if d <= 0.001 {
                 return (0.0, 0.0);
             }
-            let pull = weight * cruise * ((d - leash) / leash).clamp(0.0, 1.0);
+            let pull = weight * cruise * ((d - slack) / ramp).clamp(0.0, 1.0);
             (dx / d * pull, dy / d * pull)
         };
         if flock.neighbors > 0 {
@@ -1121,12 +1142,19 @@ impl Fish {
                 SocialMode::LooseGroup => (SHOAL_ALIGN, SHOAL_COHESION, 3.0),
                 _ => (0.0, 0.0, 1.0),
             };
-            let (cx, cy) = toward(flock.center, cohesion, leash);
-            out.0 += flock.heading.0 * align + cx + flock.separation.0;
-            out.1 += flock.heading.1 * align + cy + flock.separation.1;
+            // Don't pull in closer than the room each fish wants, or the two
+            // forces would fight and jitter.
+            let (cx, cy) = toward(
+                flock.center,
+                cohesion,
+                f32::max(leash, flock.spacing),
+                leash,
+            );
+            out.0 += flock.heading.0 * align + cx;
+            out.1 += flock.heading.1 * align + cy;
         }
         if let Some(mate) = flock.mate {
-            let (mx, my) = toward(mate, 0.5, MATE_LEASH);
+            let (mx, my) = toward(mate, 0.5, MATE_LEASH, MATE_LEASH);
             out.0 += mx;
             out.1 += my;
         }

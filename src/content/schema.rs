@@ -484,6 +484,12 @@ pub struct SocialDef {
     pub social_mode: SocialMode,
     /// How far, in cells, it counts its own kind as company.
     pub school_radius: f32,
+    /// Horizontal distance, in cells, within which a schooling or shoaling
+    /// fish eases away from its own kind. The vertical distance scales with
+    /// it in proportion to the sprite. Unset sizes both from the sprite;
+    /// `0` turns separation off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separation_radius: Option<f32>,
     /// Below this many of its kind in the tank (itself included) it grows
     /// stressed. `0` or `1` means it is happy alone.
     pub min_comfort_group_size: u8,
@@ -502,6 +508,7 @@ impl Default for SocialDef {
         Self {
             social_mode: SocialMode::default(),
             school_radius: 10.0,
+            separation_radius: None,
             min_comfort_group_size: 0,
             territorial_aggression: 0.0,
             fin_nipper: false,

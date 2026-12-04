@@ -210,6 +210,7 @@ invertebrates.
 | --- | --- | --- | --- |
 | `social_mode` | `SocialMode` | `"solitary"` | See enum values below. |
 | `school_radius` | `f32` | `10.0` | Finite `> 0.0`. Distance in cells within which same-species fish count as flock neighbours. |
+| `separation_radius` | `f32` | sprite width `+ 1` | Finite `>= 0.0`. Horizontal cells within which `loose_group` and `tight_school` fish ease away from their own kind while cruising. The vertical distance keeps the sprite's proportion (default: height `+ 0.5`). `0` turns it off. Scaled by `separation_scale` in `config.toml`. |
 | `min_comfort_group_size` | `u8` | `0` | Minimum living non-fry members of this species (itself included) before loneliness stress builds (up to +30 target stress). `0` or `1` means happy alone. **Values `> 1` are only valid when `social_mode` is `"loose_group"` or `"tight_school"`.** |
 | `territorial_aggression` | `f32` | `0.0` | `0.0`–`1.0`. Drives three behaviours: (1) `territorial_solitary` adults claim a patch around a cave/hardscape spot and chase intruders out of a wider radius; (2) healthy flocking adults engage in brief, harmless sparring chases; (3) nesting parents defend a wider perimeter around their clutch. |
 | `fin_nipper` | `bool` | `false` | When bored, crowded (`< 25%` tank capacity free), or underfed (`hunger > 50`), chases slower, `long_finned` tankmates within 12 cells and tears their fins (`+20` fin damage, `+10` stress per nip). |

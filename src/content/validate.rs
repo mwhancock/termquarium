@@ -333,6 +333,13 @@ impl Checker {
 
     fn social(&mut self, s: &SocialDef) {
         self.positive("social.school_radius", s.school_radius);
+        if let Some(r) = s.separation_radius
+            && !(r.is_finite() && r >= 0.0)
+        {
+            self.fail(format!(
+                "`social.separation_radius` must be a finite number >= 0 (got {r})"
+            ));
+        }
         self.fraction("social.territorial_aggression", s.territorial_aggression);
         if s.min_comfort_group_size > 1 && !s.social_mode.flocks() {
             self.fail(format!(
