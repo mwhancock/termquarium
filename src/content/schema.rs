@@ -1124,6 +1124,20 @@ pub enum PlantPlacement {
     Attached,
 }
 
+/// How a mature plant makes new ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpreadMode {
+    /// Never spreads; the plant only grows in place.
+    None,
+    /// Sends shoots up through open substrate a short way off.
+    Runners,
+    /// Creeps outward, each new patch next to its parent's edge.
+    HorizontalMat,
+    /// Buds off pieces that drift to open water nearby.
+    SurfaceDrift,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlantGrowth {
@@ -1131,6 +1145,18 @@ pub struct PlantGrowth {
     pub growth_per_hour: f32,
     /// Chance per hour that a fully grown plant spreads a new one nearby.
     pub spread_chance_per_hour: f32,
+    /// How new plants are placed. Omitted: `surface_drift` for floating
+    /// plants, `runners` for the rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_mode: Option<SpreadMode>,
+    /// Furthest a runner or drifting offshoot lands from its parent, in
+    /// columns. Omitted: the mode's own reach. Mats ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_distance: Option<u16>,
+    /// Spreading stops once the tank holds this many of the species. Omitted:
+    /// only the tank's width limits it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_count: Option<u16>,
     /// Hours before it dies back; `None` lives indefinitely.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifespan_hours: Option<f32>,
@@ -1142,6 +1168,9 @@ impl Default for PlantGrowth {
         Self {
             growth_per_hour: 0.25,
             spread_chance_per_hour: 0.0,
+            spread_mode: None,
+            spread_distance: None,
+            max_count: None,
             lifespan_hours: None,
             temperature: Bounds::new(20.0, 30.0),
         }

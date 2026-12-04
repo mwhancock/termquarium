@@ -3,6 +3,9 @@
 #
 # `art.style` is either "segmented" (a swaying column that grows a segment at
 # a time) or "staged" (one sprite per growth stage).
+#
+# `growth.spread_mode` is "none", "runners", "horizontal_mat" or
+# "surface_drift"; `spread_distance` (columns) and `max_count` limit it.
 
 [[plant]]
 id = "vallisneria"
@@ -19,6 +22,8 @@ height = { min = 3, max = 22 }
 [plant.growth]
 growth_per_hour = 0.65
 spread_chance_per_hour = 0.03
+spread_mode = "runners"
+spread_distance = 4
 
 [plant.effects]
 waste_absorption_per_hour = 0.35
@@ -40,7 +45,7 @@ height = { min = 3, max = 24 }
 
 [plant.growth]
 growth_per_hour = 0.85
-spread_chance_per_hour = 0.04
+spread_mode = "none"
 
 [plant.effects]
 waste_absorption_per_hour = 0.45
@@ -83,6 +88,9 @@ color = "green"
 [plant.growth]
 growth_per_hour = 0.2
 spread_chance_per_hour = 0.02
+spread_mode = "runners"
+spread_distance = 10
+max_count = 4
 
 [plant.effects]
 waste_absorption_per_hour = 0.25
@@ -116,6 +124,9 @@ color = "green"
 [plant.growth]
 growth_per_hour = 0.08
 spread_chance_per_hour = 0.01
+spread_mode = "runners"
+spread_distance = 6
+max_count = 4
 
 [plant.effects]
 waste_absorption_per_hour = 0.15
@@ -144,6 +155,9 @@ color = "light_green"
 [plant.growth]
 growth_per_hour = 0.3
 spread_chance_per_hour = 0.05
+spread_mode = "surface_drift"
+spread_distance = 10
+max_count = 8
 lifespan_hours = 300.0
 
 [plant.effects]
@@ -188,6 +202,8 @@ color = "light_green"
 [plant.growth]
 growth_per_hour = 0.28
 spread_chance_per_hour = 0.05
+spread_mode = "horizontal_mat"
+max_count = 8
 
 [plant.effects]
 waste_absorption_per_hour = 0.22
@@ -235,6 +251,9 @@ color = "green"
 [plant.growth]
 growth_per_hour = 0.55
 spread_chance_per_hour = 0.05
+spread_mode = "surface_drift"
+spread_distance = 8
+max_count = 6
 
 [plant.effects]
 waste_absorption_per_hour = 0.85

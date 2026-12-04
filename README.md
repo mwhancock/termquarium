@@ -65,7 +65,9 @@ tank carries on (more gently) while you're away.
 
 ### Plants, hardscape and Tank Points
 - **Plants:** Vallisneria, Anacharis, Amazon Sword, Java Fern, Java Moss,
-  Duckweed and Hornwort grow and spread. Dense surface mats dim the tank.
+  Duckweed and Hornwort grow. Vallisneria, Amazon Sword and Java Fern send
+  runners, Java Moss creeps as a mat and floating plants drift; Anacharis only
+  grows upward. Dense surface mats dim the tank.
 - **Hardscape:** River Rock, Flat Slate Stone, Driftwood Branch, Rock Cave,
   Castle, Treasure Chest and Air Stone provide shelter, perches, egg sites or
   bubbles; driftwood slowly lowers pH.

@@ -502,6 +502,12 @@ impl Validate for PlantSpeciesDef {
         let g = &self.growth;
         c.non_negative("growth.growth_per_hour", g.growth_per_hour);
         c.fraction("growth.spread_chance_per_hour", g.spread_chance_per_hour);
+        if g.spread_distance == Some(0) {
+            c.fail("`growth.spread_distance` must be at least 1");
+        }
+        if g.max_count == Some(0) {
+            c.fail("`growth.max_count` must be at least 1 (use `spread_mode = \"none\"`)");
+        }
         if let Some(l) = g.lifespan_hours {
             c.positive("growth.lifespan_hours", l);
         }

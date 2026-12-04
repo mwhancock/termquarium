@@ -13,7 +13,7 @@ use std::f32::consts::TAU;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::content::{PlantArt, PlantPlacement, PlantSpeciesDef};
+use crate::content::{PlantArt, PlantPlacement, PlantSpeciesDef, SpreadMode};
 use crate::sim::World;
 use crate::sim::entities::Obstacle;
 use crate::sim::events::SoundEvent;
@@ -51,6 +51,10 @@ const POINTS_PER_TRIM_PLANT: u32 = 3;
 const POINTS_PER_TRIM_SEGMENT: f32 = 0.75;
 /// Tank Points awarded per excess crowding plant thinned out.
 const POINTS_PER_THINNED_PLANT: u32 = 5;
+
+/// Default reach, in columns, of a runner and of a drifting offshoot.
+const RUNNER_DISTANCE: u16 = 3;
+const DRIFT_DISTANCE: u16 = 8;
 
 /// A single living aquatic plant in the tank.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,6 +247,26 @@ fn starting_growth(def: &PlantSpeciesDef) -> f32 {
     }
 }
 
+/// The configured spread mode, or the natural one for the placement.
+fn spread_mode(def: &PlantSpeciesDef) -> SpreadMode {
+    def.growth.spread_mode.unwrap_or(match def.placement {
+        PlantPlacement::Floating => SpreadMode::SurfaceDrift,
+        PlantPlacement::Rooted | PlantPlacement::Attached => SpreadMode::Runners,
+    })
+}
+
+/// Columns a new cutting covers to the left and right of its root.
+fn seedling_reach(def: &PlantSpeciesDef) -> (u16, u16) {
+    match &def.art {
+        PlantArt::Segmented(_) => (0, 0),
+        PlantArt::Staged(art) => art.stages.first().map_or((0, 0), |sprite| {
+            let w = sprite.width().max(1) as u16;
+            let left = sprite.anchor.x.min(w - 1);
+            (left, w - 1 - left)
+        }),
+    }
+}
+
 fn max_growth(def: &PlantSpeciesDef) -> f32 {
     match &def.art {
         PlantArt::Segmented(art) => f32::from(art.height.max.max(art.height.min).max(1)),
@@ -383,6 +407,83 @@ impl World {
         })
     }
 
+    /// Pick an open column for an offshoot of plant `parent_id`, following its
+    /// species' spread mode. `None` when the species is at its limit or there
+    /// is no room.
+    fn offshoot_column(&mut self, parent_id: u64) -> Option<u16> {
+        let width = self.width;
+        let water_rows = self.water_rows();
+        let parent = self.plants.iter().find(|p| p.id == parent_id)?;
+        let def = self.registry.plants.get(&parent.species_id)?;
+        if let Some(max) = def.growth.max_count
+            && self.plant_count(&parent.species_id) >= usize::from(max)
+        {
+            return None;
+        }
+        let (reach_left, reach_right) = seedling_reach(def);
+        let (reach_left, reach_right) = (i32::from(reach_left), i32::from(reach_right));
+        let origin = i32::from(parent.x);
+        let around = |distance: u16| -> Vec<i32> {
+            let d = i32::from(distance.min(width));
+            (origin - d..=origin + d).collect()
+        };
+        let candidates = match spread_mode(def) {
+            SpreadMode::None => return None,
+            SpreadMode::Runners => around(def.growth.spread_distance.unwrap_or(RUNNER_DISTANCE)),
+            SpreadMode::SurfaceDrift => {
+                around(def.growth.spread_distance.unwrap_or(DRIFT_DISTANCE))
+            }
+            SpreadMode::HorizontalMat => {
+                let (left, right, _, _) = parent.footprint(def, water_rows)?;
+                vec![
+                    i32::from(left) - 1 - reach_right,
+                    i32::from(right) + 1 + reach_left,
+                ]
+            }
+        };
+
+        // Spans already taken in the same layer (surface or substrate).
+        let placement = def.placement;
+        let floating = placement == PlantPlacement::Floating;
+        let taken: Vec<(i32, i32)> = self
+            .visible_plants()
+            .filter_map(|p| {
+                let d = self.registry.plants.get(&p.species_id)?;
+                if (d.placement == PlantPlacement::Floating) != floating {
+                    return None;
+                }
+                let (l, r, _, _) = p.footprint(d, water_rows)?;
+                Some((i32::from(l), i32::from(r)))
+            })
+            .collect();
+        let open: Vec<u16> = candidates
+            .into_iter()
+            .filter(|&x| {
+                let (left, right) = (x - reach_left, x + reach_right);
+                left >= 0
+                    && right < i32::from(width)
+                    && taken.iter().all(|&(l, r)| right < l || left > r)
+            })
+            .map(|x| x as u16)
+            // Also respects plants hidden by a tank shrink.
+            .filter(|&x| !self.column_occupied(x, placement))
+            .collect();
+        if open.is_empty() {
+            return None;
+        }
+        Some(open[self.rng.random_range(0..open.len())])
+    }
+
+    /// Plant one offshoot of `parent_id`, if its species has room to spread.
+    fn sprout_offshoot(&mut self, parent_id: u64) {
+        if let Some(x) = self.offshoot_column(parent_id)
+            && let Some(parent) = self.plants.iter().find(|p| p.id == parent_id)
+        {
+            let species_id = parent.species_id.clone();
+            self.plant_at(&species_id, x, None);
+        }
+    }
+
     /// Advance plant growth, waste/nitrate absorption, runner spreading and
     /// lifespan by `dt` simulated seconds.
     pub(super) fn step_flora(&mut self, dt: f32) {
@@ -408,7 +509,7 @@ impl World {
 
         let mut total_absorption = 0.0f32;
         let mut floating_absorption = 0.0f32;
-        let mut runners: Vec<(String, u16, PlantPlacement)> = Vec::new();
+        let mut spreading: Vec<u64> = Vec::new();
         let mut expired_ids: Vec<u64> = Vec::new();
         let mut waste_absorbed_columns: Vec<u16> = Vec::new();
 
@@ -456,13 +557,16 @@ impl World {
                 }
             }
 
-            // Mature plants send runners into nearby columns.
-            if plant.is_mature(def) && def.growth.spread_chance_per_hour > 0.0 {
+            // Mature plants spread into nearby columns.
+            if plant.is_mature(def)
+                && spread_mode(def) != SpreadMode::None
+                && def.growth.spread_chance_per_hour > 0.0
+            {
                 let spread_prob =
                     f64::from(def.growth.spread_chance_per_hour * nutrient_bonus * hours)
                         .clamp(0.0, 1.0);
                 if self.rng.random_bool(spread_prob) {
-                    runners.push((plant.species_id.clone(), plant.home_x, def.placement));
+                    spreading.push(plant.id);
                 }
             }
         }
@@ -496,26 +600,13 @@ impl World {
             }
         }
 
-        // Spawn runners into unoccupied nearby columns (capped at tank width).
-        let max_plants = usize::from(width).max(1);
-        for (species_id, origin_x, placement) in runners {
-            if self.plants.len() >= max_plants {
+        // Sprout offshoots one at a time so each sees the ones before it
+        // (capped at one plant per column of tank width).
+        for parent_id in spreading {
+            if self.plants.len() >= usize::from(width) {
                 break;
             }
-            let offsets: [i32; 6] = [-3, -2, -1, 1, 2, 3];
-            let mut candidates: Vec<u16> = offsets
-                .into_iter()
-                .filter_map(|dx| {
-                    let nx = i32::from(origin_x) + dx;
-                    (nx >= 0 && nx < i32::from(width)).then_some(nx as u16)
-                })
-                .filter(|&nx| !self.column_occupied(nx, placement))
-                .collect();
-            if !candidates.is_empty() {
-                let pick = self.rng.random_range(0..candidates.len());
-                let nx = candidates.swap_remove(pick);
-                self.plant_at(&species_id, nx, None);
-            }
+            self.sprout_offshoot(parent_id);
         }
     }
 
@@ -1182,5 +1273,63 @@ mod tests {
         assert!(res.thinned > 0);
         assert!(res.points_awarded > 0);
         assert!(floating.surface_coverage() <= OVERGROWTH_SURFACE_FRACTION);
+    }
+
+    #[test]
+    fn mats_creep_outward_beside_their_parent() {
+        let mut world = bare_world(40, 22, 31);
+        let parent = world.plant_at("java_moss", 20, Some(0.0)).unwrap();
+        for _ in 0..5 {
+            world.sprout_offshoot(parent);
+        }
+        // Only the two columns flanking the parent are ever used.
+        let mut xs: Vec<u16> = world.plants.iter().map(|p| p.x).collect();
+        xs.sort_unstable();
+        assert_eq!(xs, [17, 20, 23]);
+    }
+
+    #[test]
+    fn runners_and_drift_stay_in_reach_bounds_and_clear_of_neighbours() {
+        for (species, reach) in [("vallisneria", 4), ("hornwort", 8)] {
+            let mut world = bare_world(40, 22, 32);
+            let parent = world.plant_at(species, 1, Some(2.0)).unwrap();
+            for _ in 0..50 {
+                world.sprout_offshoot(parent);
+            }
+            assert!(world.plants.len() > 1, "{species} should spread");
+            let def = world.registry.plants.get(species).unwrap();
+            let mut spans: Vec<(u16, u16)> = Vec::new();
+            // Offshoots (not the hand-placed parent) fit wholly in the tank.
+            for plant in &world.plants[1..] {
+                assert!(plant.x.abs_diff(1) <= reach, "{species} at {}", plant.x);
+                let (l, r, _, _) = plant.footprint(def, world.water_rows()).unwrap();
+                assert!(r < 40);
+                assert!(spans.iter().all(|&(a, b)| r < a || l > b));
+                spans.push((l, r));
+            }
+        }
+    }
+
+    #[test]
+    fn max_count_caps_a_species() {
+        let mut world = bare_world(200, 22, 33);
+        world.plant_at("java_moss", 100, Some(0.0));
+        for _ in 0..40 {
+            for id in world.plants.iter().map(|p| p.id).collect::<Vec<_>>() {
+                world.sprout_offshoot(id);
+            }
+        }
+        assert_eq!(world.plant_count("java_moss"), 8);
+    }
+
+    #[test]
+    fn stem_plants_only_grow_upward() {
+        let mut world = bare_world(40, 22, 34);
+        world.plant_at("anacharis", 20, Some(12.0));
+        for _ in 0..100 {
+            world.step_flora(3600.0);
+        }
+        assert_eq!(world.plants.len(), 1);
+        assert!(world.plants[0].growth > 12.0);
     }
 }
