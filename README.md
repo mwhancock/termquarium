@@ -49,13 +49,23 @@ what happened when you get back.
   own fry for a grace period.
 - **Cleaner invertebrates** — snails crawl the substrate and glass rasping algae;
   cherry shrimp scuttle along the floor and can become *berried* with eggs.
+- **Spawning surfaces** — substrate/leaf spawners like Angelfish only breed when
+  a flat stone or broad-leaf plant (Amazon Sword) is available to lay eggs on.
 - **Living plants** — anchor to the substrate or float at the surface, grow as
   they absorb waste, spread runners, shelter small fish, and can overgrow until
-  trimmed (`t`).
+  trimmed (`t`). Java Moss carpets shelter fry and shrimplets, while floating
+  Hornwort grows fast and rapidly draws down nitrate and ammonia; dense surface
+  mats dim the tank until thinned.
+- **Hardscape and aquascaping** — place River Rocks, Flat Slate Stones,
+  Driftwood Branches and Rock Caves from the shop. They give bottom-dwellers
+  resting perches, provide egg-laying surfaces, and shelter shy fish — reducing
+  their stress — while driftwood slowly leaches gentle tannins.
 
 ### Tank care and economy
-- **Water chemistry** — quality decays as uneaten food and waste build up; a
-  partial water change (`w`) restores it and kicks up bubbles and a ripple.
+- **Water chemistry** — quality, pH, ammonia (NH₃) and nitrate (NO₃) are all
+  tracked. Uneaten food and waste foul the water and release ammonia, biofilter
+  bacteria convert it to nitrate, plants absorb it back out, and a partial water
+  change (`w`) dilutes it all and nudges pH back toward neutral.
 - **Feeding** (`f`), **medicine** (`m`) and **maintenance** (`t`, `c`).
 - **Tank Points economy and shop** (`s`) — earn points passively, spend them on
   fish, cleanups crew and plant cuttings.
@@ -88,7 +98,7 @@ You need a recent stable Rust toolchain — the crate uses **edition 2024**, so
 cargo run --release
 ```
 
-Run the test suite (there are 112 tests) with:
+Run the test suite (there are 119 tests) with:
 
 ```sh
 cargo test
@@ -169,6 +179,7 @@ src/
     predation.rs     Hunting, prey vulnerability, hiding
     care.rs          Feeding, waste, water chemistry, medicine, netting
     flora.rs         Plant growth, spreading, overgrowth and trimming
+    hardscape.rs     Decorations: placement, rendering, pH, shelter, perches
     invertebrates.rs Snails, shrimp, algae, egg clutches, Tank Points
     inspect.rs       Read-only creature views and status for the inspector
     storage.rs       JSON save/restore and offline catch-up
@@ -202,8 +213,9 @@ whom) it was written.
 
 ## License
 
-No license has been chosen yet, so all rights are reserved by default. If you'd
-like to reuse this, open an issue and a license can be added.
+Released under the [MIT License](LICENSE) — you are free to use, modify and
+redistribute this project, including commercially, as long as the copyright
+notice is kept. See [`LICENSE`](LICENSE) for the full text.
 
 [ratatui]: https://ratatui.rs
 [crossterm]: https://github.com/crossterm-rs/crossterm
