@@ -17,6 +17,7 @@ use crate::sim::World;
 use crate::sim::config::LightingMode;
 use crate::sim::daylight::LightPhase;
 use crate::sim::entities::{ColorVariant, CreatureRef, LifeStage, sprite_extent};
+use crate::sim::hardscape::PLUME_BUBBLES_PER_MINUTE;
 use crate::sim::inspect::{CreatureInfo, Status};
 use crate::sim::invertebrates::ShopCategory;
 use crate::sim::storage::OfflineReport;
@@ -198,8 +199,8 @@ fn rising_glyph(y: f32, water_rows: u16, mid: char) -> char {
     }
 }
 
-/// Columns of bubbles `(x, y)` rising from every aerator (a decoration that
-/// bubbles at least every two seconds), animated by the tick.
+/// Columns of bubbles `(x, y)` rising from every aerator (see
+/// [`PLUME_BUBBLES_PER_MINUTE`]), animated by the tick.
 fn aerator_bubbles(world: &World) -> Vec<(i32, i32)> {
     const SPACING: u64 = 3;
     const WOBBLE: [i32; 8] = [0, 0, 1, 1, 0, 0, -1, -1];
@@ -208,7 +209,7 @@ fn aerator_bubbles(world: &World) -> Vec<(i32, i32)> {
         let Some(def) = world.registry.decor.get(&placed.decor_id) else {
             continue;
         };
-        if def.stats.bubbles_per_minute < 30.0 {
+        if def.stats.bubbles_per_minute < PLUME_BUBBLES_PER_MINUTE {
             continue;
         }
         let Some((bx, by)) = world.decoration_point(placed, def, "bubbles") else {
@@ -1342,6 +1343,7 @@ fn status_color(status: Status) -> Color {
         Status::Schooling | Status::Shoaling => Color::LightCyan,
         Status::Foraging | Status::Sifting => Color::LightYellow,
         Status::Sparring => Color::Cyan,
+        Status::Playing => BUBBLE,
         Status::AirGulp => BUBBLE,
         Status::GlassSurfing | Status::Lethargic => Color::Rgb(255, 170, 60),
         Status::Courting => HEART,

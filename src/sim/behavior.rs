@@ -30,6 +30,9 @@
 //! - **Aggression** (`territorial_aggression`). Group fish have the odd
 //!   brief, harmless sparring chase with their own kind; a
 //!   `territorial_solitary` fish claims a patch and chases intruders off it.
+//! - **Bubble play** (`plays_with_bubbles`). A contented, wide-awake fish
+//!   may weave up through a nearby aerator stream or loose bubbles for a few
+//!   seconds, easing its stress and earning a trickle of Tank Points.
 //! - **Fin nipping** (`fin_nipper`, `long_finned`). A bored, crowded or
 //!   underfed nipper goes after slower, long-finned tankmates, tearing their
 //!   fins ([`Fish::fin_damage`]).
@@ -51,6 +54,7 @@ use crate::content::{ActivityCycle, FishSpeciesDef, SocialMode, SpeciesClass};
 use crate::sim::World;
 use crate::sim::daylight::LightPhase;
 use crate::sim::entities::{Activity, Fish, Flock, LifeStage, sprite_extent, valid_bounds};
+use crate::sim::invertebrates::MAX_TANK_POINTS;
 use crate::sim::nesting::TERRITORY_RADIUS;
 use crate::sim::nutrition::meal_value;
 
@@ -138,6 +142,25 @@ const NIP_REACH: f32 = 1.4;
 pub const NIP_DAMAGE: f32 = 20.0;
 const NIP_STRESS: f32 = 10.0;
 
+/// A player notices bubbles this close.
+const PLAY_NOTICE_RADIUS: f32 = 15.0;
+/// `bubble_play_chance` is rolled over this many sim seconds.
+const PLAY_ROLL_SECS: f32 = 10.0;
+/// Only a fish this content plays.
+const PLAY_MAX_HUNGER: f32 = 50.0;
+const PLAY_MAX_STRESS: f32 = 30.0;
+const PLAY_MIN_HEALTH: f32 = 70.0;
+/// How far either side of the stream a player weaves, and how quickly
+/// (radians per sim second).
+const PLAY_WEAVE: f32 = 2.0;
+const PLAY_WEAVE_RATE: f32 = 2.5;
+/// Stress eased per sim second spent in the bubbles...
+const PLAY_RELIEF_PER_SEC: f32 = 0.2;
+/// ...and Tank Points earned.
+const PLAY_POINTS_PER_SEC: f64 = 0.01;
+/// A player this close to the bubbles is in them.
+const PLAY_REACH: f32 = 3.0;
+
 /// Target stress for a fish with none of its kind around when it wants a
 /// group, scaling down as the group fills out.
 pub const LONELY_STRESS_MAX: f32 = 30.0;
@@ -176,6 +199,32 @@ struct Snapshot {
     rest_spots: Vec<(f32, f32)>,
     /// Algae patches, `(x, y)`.
     algae: Vec<(f32, f32)>,
+    /// Aerator stream mouths and loose bubbles, `(x, y)`.
+    plumes: Vec<(f32, f32)>,
+    bubbles: Vec<(f32, f32)>,
+}
+
+impl Snapshot {
+    /// The nearest bubbles within notice of `fish`: how far off, and the
+    /// point in them to make for. A stream reaches from its mouth to the
+    /// surface, so it is met level with the fish.
+    fn nearest_bubbles(&self, fish: &Fish) -> Option<(f32, (f32, f32))> {
+        let streams = self.plumes.iter().map(|&(x, y)| (x, fish.y.min(y)));
+        streams
+            .chain(self.bubbles.iter().copied())
+            .map(|(x, y)| ((x - fish.x).hypot(y - fish.y), (x, y)))
+            .filter(|&(d, _)| d <= PLAY_NOTICE_RADIUS)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+}
+
+/// Whether `fish` is content and free enough to play.
+fn in_a_playful_mood(fish: &Fish) -> bool {
+    fish.sickness.is_none()
+        && fish.forage_target.is_none()
+        && fish.hunger < PLAY_MAX_HUNGER
+        && fish.stress < PLAY_MAX_STRESS
+        && fish.health > PLAY_MIN_HEALTH
 }
 
 /// The stress above which a fish of this shyness hides.
@@ -484,6 +533,8 @@ impl World {
                 .iter()
                 .map(|a| (f32::from(a.x), f32::from(a.y)))
                 .collect(),
+            plumes: self.bubble_plumes(),
+            bubbles: self.bubbles.iter().map(|b| (b.x, b.y)).collect(),
         };
         // Decisions read the whole tank, so borrow the RNG out meanwhile.
         let mut rng = std::mem::replace(&mut self.rng, SmallRng::seed_from_u64(0));
@@ -503,6 +554,11 @@ impl World {
                     fish.behavior_cooldown = cooldown;
                 }
             }
+            // Set while playing, so that however play is cut short a
+            // breather follows.
+            if matches!(fish.activity, Activity::Playing { .. }) {
+                fish.play_cooldown = rng.random_range(90.0..=240.0);
+            }
         }
         self.rng = rng;
         for effect in effects {
@@ -513,6 +569,27 @@ impl World {
         }
         self.patrol_territories();
         self.graze_fish(dt);
+        self.enjoy_bubbles(dt, &snap);
+    }
+
+    /// Fish playing among the bubbles unwind and earn a trickle of Tank
+    /// Points.
+    fn enjoy_bubbles(&mut self, dt: f32, snap: &Snapshot) {
+        let mut playing_secs = 0.0;
+        for fish in &mut self.fish {
+            if !matches!(fish.activity, Activity::Playing { .. })
+                || fish.forage_target.is_some()
+                || snap
+                    .nearest_bubbles(fish)
+                    .is_none_or(|(d, _)| d > PLAY_REACH)
+            {
+                continue;
+            }
+            fish.stress = (fish.stress - PLAY_RELIEF_PER_SEC * dt).max(0.0);
+            playing_secs += f64::from(dt);
+        }
+        self.tank_points =
+            (self.tank_points + PLAY_POINTS_PER_SEC * playing_secs).min(MAX_TANK_POINTS);
     }
 
     /// An idle territorial fish that has strayed heads back to its patch.
@@ -705,6 +782,8 @@ impl World {
                 .find(|f| f.id == id && f.is_alive())
                 .map(|f| (f.x, f.y))
         };
+
+        let clamp = |(x, y): (f32, f32)| (x.clamp(min_x, max_x), y.clamp(min_y, max_y));
 
         // Carry on with (or finish) what it is already doing.
         match fish.activity {
@@ -979,6 +1058,31 @@ impl World {
                     Some(((fish.x + dir * 4.0).clamp(min_x, max_x), max_y)),
                 )
             }
+            Activity::Playing { left } => {
+                let left = left - dt;
+                let bubbles = snap.nearest_bubbles(fish);
+                match bubbles {
+                    Some((_, (bx, by))) if left > 0.0 && in_a_playful_mood(fish) => {
+                        // Weave across the stream while riding it upward,
+                        // dropping back down after nearing the top.
+                        let weave = (left * PLAY_WEAVE_RATE).sin() * PLAY_WEAVE;
+                        let mouth = snap.plumes.iter().find(|p| p.0 == bx).map_or(by, |p| p.1);
+                        let bottom = mouth.clamp(min_y, max_y);
+                        let sinking = fish
+                            .activity_target
+                            .is_some_and(|t| t.1 >= bottom - 0.5 && fish.y < bottom - 1.5);
+                        let ty = if sinking || fish.y <= min_y + 1.0 {
+                            bottom
+                        } else {
+                            min_y
+                        };
+                        Change::Set(Activity::Playing { left }, Some(clamp((bx + weave, ty))))
+                    }
+                    _ => Change::End {
+                        cooldown: rng.random_range(5.0..=20.0),
+                    },
+                }
+            }
             Activity::Grazing { left } => {
                 let left = left - dt;
                 let reach_x = graze_reach_x(def, fish.life_stage);
@@ -1081,6 +1185,26 @@ impl World {
                     Some((rival.x, rival.y)),
                 );
             }
+        }
+
+        // A contented, wide-awake player may be drawn to nearby bubbles.
+        if m.plays_with_bubbles
+            && awake >= SLEEPY
+            && fish.play_cooldown <= 0.0
+            && in_a_playful_mood(fish)
+            && let Some((_, at)) = snap.nearest_bubbles(fish)
+            && chance(
+                rng,
+                // The per-hour rate that gives this chance per roll.
+                -(1.0 - m.bubble_play_chance.clamp(0.0, 0.99)).ln() * 3600.0 / PLAY_ROLL_SECS,
+            )
+        {
+            return Change::Set(
+                Activity::Playing {
+                    left: rng.random_range(6.0..=12.0),
+                },
+                Some(clamp(at)),
+            );
         }
 
         // Out of its active hours: settle down somewhere safe.
@@ -1803,5 +1927,88 @@ mod tests {
             world.fish[0].diet.staple > 0.0,
             "grazing counts as its staple"
         );
+    }
+
+    /// One guppy beside an air stone, certain to play when it may.
+    fn bubble_tank() -> World {
+        let mut world = tank(&[("guppy", 1)]);
+        let mut def = world.registry.species.get("guppy").unwrap().clone();
+        def.movement.bubble_play_chance = 1.0;
+        world.registry.species.insert_for_test(def);
+        world.decorations.clear();
+        world.bubbles.clear();
+        world.place_decoration("air_stone", 50).unwrap();
+        let (x, _) = world.bubble_plumes()[0];
+        (world.fish[0].x, world.fish[0].y) = (x - 6.0, 10.0);
+        world
+    }
+
+    fn playing(world: &World) -> bool {
+        matches!(world.fish[0].activity, Activity::Playing { .. })
+    }
+
+    #[test]
+    fn a_contented_fish_plays_in_the_bubbles_then_takes_a_break() {
+        let mut world = bubble_tank();
+        world.fish[0].stress = 20.0;
+        let (stone, _) = world.bubble_plumes()[0];
+        let points = world.tank_points;
+        let (mut played, mut bouts, mut was, mut nearest) = (0u32, 0, false, f32::MAX);
+        run(&mut world, 600, |w| {
+            let now = playing(w);
+            bouts += u32::from(now && !was);
+            was = now;
+            if now {
+                played += 1;
+                nearest = nearest.min((w.fish[0].x - stone).abs());
+                assert_eq!(w.fish_status(&w.fish[0]).label(), "Playing");
+                let def = w.registry.species.get("guppy").unwrap();
+                let (min_x, max_x, min_y, max_y) =
+                    valid_bounds(w.width, w.water_rows(), Some(def), w.fish[0].life_stage);
+                assert!((min_x..=max_x).contains(&w.fish[0].x));
+                assert!((min_y..=max_y).contains(&w.fish[0].y));
+            }
+        });
+        assert_eq!(bouts, 1, "one bout, then a cooldown longer than the run");
+        assert!((50..=130).contains(&played), "played {played} ticks");
+        assert!(nearest <= PLAY_WEAVE, "stayed {nearest} from the stream");
+        assert!(world.fish[0].stress < 20.0);
+        assert!(world.tank_points > points);
+    }
+
+    #[test]
+    fn needs_come_before_play() {
+        let cases: [fn(&mut Fish); 3] = [
+            |f| f.hunger = 80.0,
+            |f| f.stress = 60.0,
+            |f| f.health = 40.0,
+        ];
+        for upset in cases {
+            let mut world = bubble_tank();
+            upset(&mut world.fish[0]);
+            run(&mut world, 200, |w| assert!(!playing(w)));
+        }
+
+        // Hunger partway through a game ends it.
+        let mut world = bubble_tank();
+        for _ in 0..200 {
+            if playing(&world) {
+                break;
+            }
+            world.step();
+        }
+        assert!(playing(&world));
+        world.fish[0].hunger = 80.0;
+        world.step();
+        assert!(!playing(&world));
+    }
+
+    #[test]
+    fn only_species_that_opt_in_play() {
+        let mut world = bubble_tank();
+        let mut def = world.registry.species.get("guppy").unwrap().clone();
+        def.movement.plays_with_bubbles = false;
+        world.registry.species.insert_for_test(def);
+        run(&mut world, 600, |w| assert!(!playing(w)));
     }
 }

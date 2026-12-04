@@ -314,6 +314,7 @@ impl Checker {
     fn movement(&mut self, m: &MovementDef) {
         self.non_negative("movement.speed", m.speed);
         self.fraction("movement.shyness", m.shyness);
+        self.fraction("movement.bubble_play_chance", m.bubble_play_chance);
         self.percent(
             "movement.stress_glass_surf_threshold",
             m.stress_glass_surf_threshold,

@@ -381,7 +381,16 @@ pub struct MovementDef {
     /// glass. Any glass surfer also reacts to sudden water changes and
     /// temperature swings. `0` never glass-surfs.
     pub stress_glass_surf_threshold: f32,
+    /// Now and then rides and weaves through nearby bubble streams when
+    /// content.
+    pub plays_with_bubbles: bool,
+    /// `0.0`–`1.0`: how keen a bubble player is. With bubbles in reach it
+    /// is the chance of joining in during each ten seconds off cooldown.
+    pub bubble_play_chance: f32,
 }
+
+/// Default [`MovementDef::bubble_play_chance`].
+pub const DEFAULT_BUBBLE_PLAY_CHANCE: f32 = 0.15;
 
 fn default_speed() -> f32 {
     2.0
@@ -403,6 +412,8 @@ impl Default for MovementDef {
             air_gulp_interval_ticks: DEFAULT_AIR_GULP_INTERVAL_TICKS,
             shyness: 0.0,
             stress_glass_surf_threshold: 0.0,
+            plays_with_bubbles: false,
+            bubble_play_chance: DEFAULT_BUBBLE_PLAY_CHANCE,
         }
     }
 }

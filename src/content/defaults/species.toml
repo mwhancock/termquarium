@@ -13,7 +13,8 @@
 #   [species.movement]      locomotion_style, speed, preferred_zones,
 #                           activity_cycle, bottom_sifter, perch_on_hardscape,
 #                           surface_air_gulper, air_gulp_interval_ticks,
-#                           shyness, stress_glass_surf_threshold
+#                           shyness, stress_glass_surf_threshold,
+#                           plays_with_bubbles, bubble_play_chance
 #   [species.social]        social_mode, school_radius, separation_radius,
 #                           min_comfort_group_size, territorial_aggression,
 #                           fin_nipper, long_finned
@@ -58,6 +59,8 @@ activity_cycle = "diurnal"
 # Bolts for plants or driftwood when startled, or when big fish are about
 # and its school is small.
 shyness = 0.8
+# Darts through the bubbles now and then.
+plays_with_bubbles = true
 
 [species.social]
 # A tight school that matches heading. Fewer than five of them and they
@@ -116,6 +119,9 @@ locomotion_style = "cruise"
 speed = 3.0
 preferred_zones = ["upper", "middle"]
 activity_cycle = "diurnal"
+# Lively and curious: rides the aerator stream for fun.
+plays_with_bubbles = true
+bubble_play_chance = 0.2
 
 [species.social]
 social_mode = "loose_group"

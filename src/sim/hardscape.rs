@@ -21,6 +21,9 @@ use crate::sim::World;
 use crate::sim::care::Bubble;
 use crate::sim::events::SoundEvent;
 
+/// A decoration bubbling at least this often sends up a steady stream.
+pub const PLUME_BUBBLES_PER_MINUTE: f32 = 30.0;
+
 /// Neutral target pH for unbuffered tap water.
 pub const PH_NEUTRAL: f32 = 7.0;
 /// Lower/upper physical clamp for tank pH.
@@ -188,6 +191,20 @@ impl World {
         let top = oy.clamp(0, max_y) as u16;
         let bottom = (oy + h - 1).clamp(0, max_y) as u16;
         Some((left, right, top, bottom))
+    }
+
+    /// The mouth `(x, y)` of every visible aerator stream; bubbles rise
+    /// from there to the surface.
+    pub fn bubble_plumes(&self) -> Vec<(f32, f32)> {
+        self.visible_decorations()
+            .filter_map(|placed| {
+                let def = self.registry.decor.get(&placed.decor_id)?;
+                if def.stats.bubbles_per_minute < PLUME_BUBBLES_PER_MINUTE {
+                    return None;
+                }
+                self.decoration_point(placed, def, "bubbles")
+            })
+            .collect()
     }
 
     /// World coordinates of a named anchor point (e.g. `"shelter"`, `"perch"`,

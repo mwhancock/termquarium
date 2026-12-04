@@ -181,6 +181,8 @@ invertebrates.
 | `air_gulp_interval_ticks` | `u32` | `30000` | Mean ticks between air gulps in clean, well-oxygenated water (`30000` ≈ 50 min at 10 ticks/s; `300` ≈ 30 s). **Must be `>= 1` when `surface_air_gulper = true`.** |
 | `shyness` | `f32` | `0.0` | `0.0`–`1.0`. How readily a fish hides in tall plants or shelter decorations when startled, stressed (threshold drops from `70` at `shyness = 0` to `30` at `shyness = 1`), or near fish `>= 2` size classes larger while in a small group. `0.0` never hides. |
 | `stress_glass_surf_threshold` | `f32` | `0.0` | `0.0`–`100.0`. Stress level above which the fish frantically surfs up and down the side glass. Any species with `> 0.0` also reacts to sudden water changes and temperature swings (`> 1.5 °C`). `0.0` disables glass surfing. |
+| `plays_with_bubbles` | `bool` | `false` | Now and then rides and weaves through a nearby aerator stream or loose bubbles. Only awake, healthy, calm, well-fed non-fry fish play; food, courtship, hunting and frights cut it short. Playing eases stress and earns a few Tank Points. Fish only. |
+| `bubble_play_chance` | `f32` | `0.15` | `0.0`–`1.0`. Chance of joining in during each 10 s spent near bubbles (off cooldown). Ignored unless `plays_with_bubbles = true`. |
 
 **`LocomotionStyle` values:**
 - `"cruise"` — steady cruising with gentle turns.

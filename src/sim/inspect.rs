@@ -46,6 +46,8 @@ pub enum Status {
     Grazing,
     /// Going after a long-finned tankmate's fins.
     FinNipping,
+    /// Frolicking in a bubble stream.
+    Playing,
     /// An opportunist chasing small prey.
     Hunting,
     /// A natural predator stalking small prey.
@@ -75,6 +77,7 @@ impl Status {
             Self::Territorial => "Territorial",
             Self::Grazing => "Grazing",
             Self::FinNipping => "Fin Nipping",
+            Self::Playing => "Playing",
             Self::Hunting => "Hunting",
             Self::AmbushHunting => "Ambush Hunting",
             Self::Berried => "Berried",
@@ -123,6 +126,9 @@ impl Status {
             }
             Self::FinNipping => {
                 "Nipping a slow, long-finned tankmate. Nippers act up when bored, crowded or underfed: keep them in a group, feed well, or rehome the victim."
+            }
+            Self::Playing => {
+                "Riding and weaving through the bubbles. A sign of a contented, lively fish."
             }
             Self::Hunting => {
                 "Hungry enough to chase small creatures. Feed more, or give the young cover."
@@ -339,6 +345,9 @@ impl World {
             Activity::Territorial { .. } => Status::Territorial,
             Activity::Grazing { .. } => Status::Grazing,
             Activity::FinNipping { .. } => Status::FinNipping,
+            // Food on offer wins the fish's steering, so say so.
+            Activity::Playing { .. } if fish.forage_target.is_none() => Status::Playing,
+            Activity::Playing { .. } => Status::Foraging,
             Activity::Idle if fish.is_vulnerable() && self.in_cover(fish.x, fish.y) => {
                 Status::Hiding
             }

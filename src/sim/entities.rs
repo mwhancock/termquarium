@@ -124,6 +124,8 @@ pub enum Activity {
     Grazing { left: f32 },
     /// Going after a long-finned tankmate's fins.
     FinNipping { victim: u64, left: f32 },
+    /// Riding and weaving through a rising bubble stream for fun.
+    Playing { left: f32 },
 }
 
 impl Activity {
@@ -132,7 +134,11 @@ impl Activity {
     pub fn is_routine(self) -> bool {
         matches!(
             self,
-            Self::Idle | Self::Resting { .. } | Self::Sifting { .. } | Self::Grazing { .. }
+            Self::Idle
+                | Self::Resting { .. }
+                | Self::Sifting { .. }
+                | Self::Grazing { .. }
+                | Self::Playing { .. }
         )
     }
 
@@ -244,6 +250,8 @@ const CORPSE_RISE_SPEED: f32 = 0.6;
 const GRAZE_SPEED_SCALE: f32 = 0.35;
 /// Darting in for a nip.
 const NIP_SPEED_SCALE: f32 = 2.0;
+/// Frolicking in the bubbles.
+const PLAY_SPEED_SCALE: f32 = 1.2;
 /// A sleepy fish cruises at this fraction of its normal pace...
 const DROWSY_SPEED_SCALE: f32 = 0.45;
 /// Fin damage healed per hour.
@@ -447,6 +455,9 @@ pub struct Fish {
     /// Always [`Contact::Free`] for species that don't climb the glass.
     #[serde(default)]
     pub contact: Contact,
+    /// Sim seconds before it will play in the bubbles again.
+    #[serde(default)]
+    pub play_cooldown: f32,
     wander_target: (f32, f32),
     wander_timer: f32,
     /// Which way a tight schooler is patrolling the tank.
@@ -541,6 +552,7 @@ impl Fish {
             fin_damage: 0.0,
             territory: None,
             contact: Contact::Free,
+            play_cooldown: 0.0,
             wander_target: (x, y),
             wander_timer: 0.0,
             patrol_right: rng.random_bool(0.5),
@@ -745,6 +757,7 @@ impl Fish {
         self.breed_cooldown = (self.breed_cooldown - dt).max(0.0);
         self.hunt_cooldown = (self.hunt_cooldown - dt).max(0.0);
         self.behavior_cooldown = (self.behavior_cooldown - dt).max(0.0);
+        self.play_cooldown = (self.play_cooldown - dt).max(0.0);
     }
 
     /// How much a stressed fish slows down, `1.0` when it isn't.
@@ -1145,6 +1158,7 @@ impl Fish {
             // Creep up to the algae, then hold still and rasp.
             Activity::Grazing { .. } => (dist / 2.0).clamp(GRAZE_SPEED_SCALE * 0.3, 1.0),
             Activity::FinNipping { .. } => NIP_SPEED_SCALE,
+            Activity::Playing { .. } => PLAY_SPEED_SCALE,
             Activity::Idle => 1.0,
         }
     }
