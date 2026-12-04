@@ -1,5 +1,6 @@
 //! `ratatui` renderer. Reads the [`World`] and draws it; never mutates it.
 
+pub mod builder;
 pub mod sprites;
 
 use ratatui::Frame;
@@ -9,12 +10,15 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget};
 
-use crate::content::Layer;
+use crate::content::{FoodKind, Layer};
 use crate::sim::World;
+use crate::sim::config::LightingMode;
+use crate::sim::daylight::LightPhase;
 use crate::sim::entities::{ColorVariant, CreatureRef, LifeStage, sprite_extent};
 use crate::sim::inspect::{CreatureInfo, Status};
 use crate::sim::invertebrates::ShopCategory;
 use crate::sim::storage::OfflineReport;
+use crate::ui::builder::{BuilderAction, BuilderState, draw_builder};
 use crate::ui::sprites::SpriteAtlas;
 
 /// Modal overlays. While one is open, it owns `q`/`Esc`.
@@ -22,8 +26,12 @@ use crate::ui::sprites::SpriteAtlas;
 pub enum Modal {
     Help,
     Shop,
+    /// The compact food picker (`F`).
+    Feed,
     /// The "While you were away..." summary shown on start-up.
     Away,
+    /// The tabbed builder (`b`): aquascape, parameters, content packs.
+    Builder,
 }
 
 /// Transient UI state the simulation does not need to know about.
@@ -36,13 +44,21 @@ pub struct UiState {
     pub selected: Option<CreatureRef>,
     /// What [`Modal::Away`] reports.
     pub away: Option<OfflineReport>,
+    /// Tab and highlight of [`Modal::Builder`].
+    pub builder: BuilderState,
 }
 
-const WATER: Color = Color::Rgb(8, 24, 48);
+/// Water by day, at dawn/dusk, and at night.
+const WATER_DAY: Color = Color::Rgb(10, 34, 64);
+const WATER_DUSK: Color = Color::Rgb(36, 22, 56);
+const WATER_NIGHT: Color = Color::Rgb(3, 8, 24);
 const SAND: Color = Color::Rgb(194, 160, 104);
 const PEBBLE: Color = Color::Rgb(140, 120, 96);
 const WEED: Color = Color::Rgb(64, 180, 96);
-const FOOD: Color = Color::Rgb(232, 176, 96);
+const FLAKE: Color = Color::Rgb(232, 176, 96);
+const WAFER: Color = Color::Rgb(196, 150, 92);
+const BLOODWORM: Color = Color::Rgb(220, 60, 70);
+const VEGGIE: Color = Color::Rgb(120, 200, 90);
 const ROTTING_FOOD: Color = Color::Rgb(120, 110, 60);
 const WASTE: Color = Color::Rgb(110, 84, 60);
 const BUBBLE: Color = Color::Rgb(170, 220, 255);
@@ -68,34 +84,141 @@ fn tank_block() -> Block<'static> {
 ///
 /// The simulation uses this as its coordinate space, so it must match what
 /// [`draw`] renders into.
+/// Where the tank interior sits on a terminal of this size: a creature at
+/// tank cell `(x, y)` is drawn at `(rect.x + x, rect.y + y)`.
+pub fn tank_rect(terminal: Size) -> Rect {
+    let [tank, _] = layout(Rect::from((Position::ORIGIN, terminal)));
+    tank_block().inner(tank)
+}
+
 pub fn tank_size(terminal: Size) -> Size {
     let [tank, _] = layout(Rect::from((Position::ORIGIN, terminal)));
     tank_block().inner(tank).as_size()
 }
 
-pub fn draw(frame: &mut Frame, world: &World, ui: &UiState) {
+pub fn draw(frame: &mut Frame, world: &World, ui: &mut UiState) {
     let [tank_area, hud_area] = layout(frame.area());
 
     let block = tank_block();
     let inner = block.inner(tank_area);
     frame.render_widget(block, tank_area);
     frame.render_widget(Tank { world }, inner);
-    frame.render_widget(Hud { world }, hud_area);
+    frame.render_widget(
+        Hud {
+            world,
+            food: world.active_food,
+        },
+        hud_area,
+    );
 
     if let Some(info) = ui.selected.and_then(|who| world.inspect(who)) {
         draw_selection_marker(frame.buffer_mut(), inner, world, &info);
-        draw_inspector(frame, inner, world, &info);
+        draw_inspector(frame, inner, &info);
     }
 
     match ui.modal {
         Some(Modal::Help) => draw_help(frame),
         Some(Modal::Shop) => draw_shop(frame, world, ui.shop_selected),
+        Some(Modal::Feed) => draw_feed(frame, world, world.active_food),
         Some(Modal::Away) => {
             if let Some(report) = &ui.away {
                 draw_away(frame, world, report);
             }
         }
+        Some(Modal::Builder) => {
+            draw_builder(frame, inner, world, &mut ui.builder);
+            let rows = builder::builder_rows(world, ui.builder.tab);
+            if let Some(BuilderAction::Placed(id)) = ui.builder.selected_action(&rows) {
+                draw_decoration_marker(frame.buffer_mut(), inner, world, id);
+            }
+        }
         None => {}
+    }
+}
+
+/// The water colour for the lights right now: deep blue by day, violet at
+/// dawn and dusk, near-black at night, blended smoothly in between, then
+/// shaded by any overgrown canopy.
+fn water_color(world: &World) -> Color {
+    let blend = |a: Color, b: Color, t: f32| match (a, b) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let mix =
+                |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+            Color::Rgb(mix(r1, r2), mix(g1, g2), mix(b1, b2))
+        }
+        _ => b,
+    };
+    let d = world.daylight().clamp(0.0, 1.0);
+    let tint = if d < 0.5 {
+        blend(WATER_NIGHT, WATER_DUSK, d * 2.0)
+    } else {
+        blend(WATER_DUSK, WATER_DAY, (d - 0.5) * 2.0)
+    };
+    dim_color(tint, world.tank_light())
+}
+
+/// A bubble's glyph for how far it has risen: a speck (`.`) near where it
+/// starts, growing to `o` and then `O` as the pressure drops near the top.
+fn rising_glyph(y: f32, water_rows: u16, mid: char) -> char {
+    let frac = y / f32::from(water_rows.max(1));
+    if frac < 0.34 {
+        'O'
+    } else if frac < 0.67 {
+        mid
+    } else {
+        '.'
+    }
+}
+
+/// Columns of bubbles `(x, y)` rising from every aerator (a decoration that
+/// bubbles at least every two seconds), animated by the tick.
+fn aerator_bubbles(world: &World) -> Vec<(i32, i32)> {
+    const SPACING: u64 = 3;
+    const WOBBLE: [i32; 8] = [0, 0, 1, 1, 0, 0, -1, -1];
+    let mut out = Vec::new();
+    for placed in world.visible_decorations() {
+        let Some(def) = world.registry.decor.get(&placed.decor_id) else {
+            continue;
+        };
+        if def.stats.bubbles_per_minute < 30.0 {
+            continue;
+        }
+        let Some((bx, by)) = world.decoration_point(placed, def, "bubbles") else {
+            continue;
+        };
+        let (bx, by) = (bx.round() as i32, by.round() as i32);
+        let t = (world.tick / 2).wrapping_add(placed.anim_offset);
+        for y in 0..by {
+            let rise = y as u64 + t;
+            if !rise.is_multiple_of(SPACING) {
+                continue;
+            }
+            let bubble = rise / SPACING;
+            let wobble = WOBBLE[((bubble + y as u64 / 2) % WOBBLE.len() as u64) as usize];
+            out.push((bx + wobble, y));
+        }
+    }
+    out
+}
+
+/// A `▼` over the decoration the builder has highlighted.
+fn draw_decoration_marker(buf: &mut Buffer, tank: Rect, world: &World, placed_id: u64) {
+    let Some(placed) = world.decorations.iter().find(|d| d.id == placed_id) else {
+        return;
+    };
+    let Some(def) = world.registry.decor.get(&placed.decor_id) else {
+        return;
+    };
+    let Some((_, _, top, _)) = world.decoration_footprint(placed, def) else {
+        return;
+    };
+    let y = top.saturating_sub(1);
+    if placed.x < tank.width.min(world.width)
+        && y < tank.height
+        && let Some(cell) = buf.cell_mut((tank.x + placed.x, tank.y + y))
+    {
+        cell.set_char('▼')
+            .set_style(Style::new().fg(MARKER).add_modifier(Modifier::BOLD));
     }
 }
 
@@ -112,8 +235,10 @@ impl Widget for Tank<'_> {
         if width == 0 || height == 0 {
             return;
         }
-        let water_bg = dim_color(WATER, world.tank_light());
+        let water_bg = water_color(world);
         buf.set_style(area, Style::new().bg(water_bg));
+        // The gravel catches less light after dark.
+        let floor_light = 0.55 + 0.45 * world.daylight().clamp(0.0, 1.0);
 
         let put = |buf: &mut Buffer, x: u16, y: u16, ch: char, style: Style| {
             if x < width
@@ -127,7 +252,7 @@ impl Widget for Tank<'_> {
         let water_rows = world.water_rows();
         for row in 0..world.substrate_rows() {
             let y = water_rows + row;
-            let color = if row == 0 { SAND } else { PEBBLE };
+            let color = dim_color(if row == 0 { SAND } else { PEBBLE }, floor_light);
             for x in 0..width {
                 put(
                     buf,
@@ -163,6 +288,15 @@ impl Widget for Tank<'_> {
             }
         }
 
+        // Aerator streams rise behind the fish.
+        let stream = Style::new().fg(BUBBLE);
+        for (x, y) in aerator_bubbles(world) {
+            if x >= 0 && y >= 0 {
+                let glyph = rising_glyph(y as f32, water_rows, 'o');
+                put(buf, x as u16, y as u16, glyph, stream);
+            }
+        }
+
         // Particles sit behind the fish. Positions are clamped by the sim, but
         // `put` still clips in case the sim lags a resize.
         let cell = |x: f32, y: f32| (x.round().max(0.0) as u16, y.round().max(0.0) as u16);
@@ -180,14 +314,14 @@ impl Widget for Tank<'_> {
                 Style::new().fg(WASTE),
             );
         }
-        for flake in &world.food {
-            let (x, y) = cell(flake.x, flake.y);
-            let color = if flake.is_rotting() {
+        for food in &world.food {
+            let (x, y) = cell(food.x, food.y);
+            let color = if food.is_rotting() {
                 ROTTING_FOOD
             } else {
-                FOOD
+                food_color(food.kind)
             };
-            put(buf, x, y, flake.glyph, Style::new().fg(color));
+            put(buf, x, y, food.glyph, Style::new().fg(color));
         }
 
         // Draw fish sprites above the substrate, clipped safely to the visible water region.
@@ -224,6 +358,19 @@ impl Widget for Tank<'_> {
             put(buf, clutch.x, clutch.y, clutch.glyph(), style);
         }
 
+        // Fish eggs stuck to their leaf or slate, reddening as they develop.
+        for nest in world.nests.iter().filter(|n| !n.hatched()) {
+            let style = if nest.progress() >= 0.75 {
+                Style::new().fg(BERRY)
+            } else {
+                Style::new().fg(EGG)
+            };
+            let (x, y) = cell(nest.x, nest.y);
+            for k in 0..nest.eggs.clamp(1, 3) {
+                put(buf, (x + k).saturating_sub(1), y, '°', style);
+            }
+        }
+
         let heart = Style::new().fg(HEART).add_modifier(Modifier::BOLD);
         for h in &world.hearts {
             let (x, y) = cell(h.x, h.y);
@@ -233,7 +380,8 @@ impl Widget for Tank<'_> {
 
         for bubble in &world.bubbles {
             let (x, y) = cell(bubble.x, bubble.y);
-            put(buf, x, y, bubble.glyph, Style::new().fg(BUBBLE));
+            let glyph = rising_glyph(bubble.y, water_rows, bubble.glyph);
+            put(buf, x, y, glyph, Style::new().fg(BUBBLE));
         }
         if world.ripple_secs > 0.0 {
             let ripple = Style::new().fg(BUBBLE);
@@ -249,8 +397,20 @@ impl Widget for Tank<'_> {
     }
 }
 
+/// The colour a fresh piece of `kind` is drawn in.
+fn food_color(kind: FoodKind) -> Color {
+    match kind {
+        FoodKind::Flakes => FLAKE,
+        FoodKind::Wafers => WAFER,
+        FoodKind::Bloodworms => BLOODWORM,
+        FoodKind::Veggie => VEGGIE,
+    }
+}
+
 struct Hud<'a> {
     world: &'a World,
+    /// The food `f` drops.
+    food: FoodKind,
 }
 
 impl Widget for Hud<'_> {
@@ -262,20 +422,13 @@ impl Widget for Hud<'_> {
             q if q >= 40.0 => Color::Yellow,
             _ => Color::Red,
         };
-        let ph_color = match world.ph {
-            p if (6.4..=7.6).contains(&p) => Color::LightCyan,
-            p if (6.0..=8.0).contains(&p) => Color::Yellow,
-            _ => Color::LightRed,
-        };
-        let nh3_color = match world.ammonia {
-            a if a < 0.25 => Color::Green,
-            a if a < 1.0 => Color::Yellow,
-            _ => Color::Red,
-        };
-        let no3_color = match world.nitrate {
-            n if n < 20.0 => Color::Green,
-            n if n < 40.0 => Color::Yellow,
-            _ => Color::Red,
+        let ph_color = ph_color(world.ph);
+        let nh3_color = ammonia_color(world.ammonia);
+        let no3_color = nitrate_color(world.nitrate);
+        let light_color = match world.light_phase() {
+            LightPhase::Day => Color::LightYellow,
+            LightPhase::Dusk => Color::Rgb(255, 170, 60),
+            LightPhase::Night => Color::LightBlue,
         };
         let alive = world.fish.iter().filter(|f| f.is_alive()).count();
         let sick = world.fish.iter().filter(|f| f.is_sick()).count();
@@ -290,8 +443,21 @@ impl Widget for Hud<'_> {
             sep.clone(),
             Span::styled("Temp ", label_style),
             Span::styled(
-                format!("{:.1} °C", world.temperature),
-                Style::new().fg(Color::LightCyan).add_modifier(Modifier::BOLD),
+                format!("{:.1} °C", world.temperature_c),
+                Style::new()
+                    .fg(Color::LightCyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            // While the heater is still getting there, show where it's headed.
+            Span::styled(
+                if (world.heater_setpoint_c - world.temperature_c).abs() > 0.15 {
+                    format!(" → {:.1}", world.heater_setpoint_c)
+                } else {
+                    String::new()
+                },
+                Style::new()
+                    .fg(Color::LightYellow)
+                    .add_modifier(Modifier::BOLD),
             ),
             sep.clone(),
             Span::styled("Water ", label_style),
@@ -323,7 +489,9 @@ impl Widget for Hud<'_> {
             Span::styled("TP ", label_style),
             Span::styled(
                 format!("{:.0}", world.tank_points.floor()),
-                Style::new().fg(Color::LightYellow).add_modifier(Modifier::BOLD),
+                Style::new()
+                    .fg(Color::LightYellow)
+                    .add_modifier(Modifier::BOLD),
             ),
         ];
         if sick > 0 {
@@ -331,7 +499,9 @@ impl Widget for Hud<'_> {
                 sep.clone(),
                 Span::styled(
                     format!("{sick} sick"),
-                    Style::new().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
+                    Style::new()
+                        .fg(Color::LightGreen)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]);
         }
@@ -366,6 +536,32 @@ impl Widget for Hud<'_> {
                 ),
             ]);
         }
+        if world.config.free_build {
+            spans.extend([
+                sep.clone(),
+                Span::styled(
+                    "Free build",
+                    Style::new()
+                        .fg(Color::LightGreen)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]);
+        }
+        // The tank clock, coloured by the lights, goes last so a narrow
+        // terminal drops it first. Pinned lights show which phase they hold.
+        spans.extend([
+            sep.clone(),
+            Span::styled(
+                {
+                    let (h, m) = world.clock_hm();
+                    match world.config.lighting_mode {
+                        LightingMode::Auto => format!("{h:02}:{m:02}"),
+                        mode => format!("{h:02}:{m:02} {}", mode.label()),
+                    }
+                },
+                Style::new().fg(light_color).add_modifier(Modifier::BOLD),
+            ),
+        ]);
         let stats = Line::from(spans);
 
         let key_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -373,7 +569,18 @@ impl Widget for Hud<'_> {
         let desc_style = Style::new().fg(Color::Gray);
         let key_spans = vec![
             Span::styled(" f", key_style),
-            Span::styled(" feed  ", desc_style),
+            Span::styled(" feed ", desc_style),
+            Span::styled(
+                self.food.short_name(),
+                Style::new()
+                    .fg(food_color(self.food))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ", desc_style),
+            Span::styled("F", key_style),
+            Span::styled(" foods  ", desc_style),
+            Span::styled("+/-", key_style),
+            Span::styled(" heat  ", desc_style),
             Span::styled("w", key_style),
             Span::styled(" water  ", desc_style),
             Span::styled("t", key_style),
@@ -384,6 +591,8 @@ impl Widget for Hud<'_> {
             Span::styled(" net  ", desc_style),
             Span::styled("s", key_style),
             Span::styled(" shop  ", desc_style),
+            Span::styled("b", key_style),
+            Span::styled(" build  ", desc_style),
             Span::styled("Tab", key_style),
             Span::styled(" inspect  ", desc_style),
             Span::styled("?", meta_key_style),
@@ -466,8 +675,32 @@ fn draw_help(frame: &mut Frame) {
             Span::raw("toggle help"),
         ]),
         Line::from(vec![
+            Span::raw("  clock    ").bold(),
+            Span::raw("lights 08:00-20:00 (yellow), dusk"),
+        ]),
+        Line::from(vec![
+            Span::raw("           ").bold(),
+            Span::raw("(orange), night (blue); pin them in b"),
+        ]),
+        Line::from(vec![
             Span::raw("  f        ").bold(),
-            Span::raw("drop food flakes"),
+            Span::raw("drop the selected food"),
+        ]),
+        Line::from(vec![
+            Span::raw("  1-4      ").bold(),
+            Span::raw("choose food: flakes, cory wafers,"),
+        ]),
+        Line::from(vec![
+            Span::raw("           ").bold(),
+            Span::raw("bloodworms, veggie wafers"),
+        ]),
+        Line::from(vec![
+            Span::raw("  F        ").bold(),
+            Span::raw("feed selector (Tab to cycle)"),
+        ]),
+        Line::from(vec![
+            Span::raw("  + / -    ").bold(),
+            Span::raw("heater warmer / cooler"),
         ]),
         Line::from(vec![
             Span::raw("  w        ").bold(),
@@ -490,6 +723,22 @@ fn draw_help(frame: &mut Frame) {
             Span::raw("shop: spend Tank Points"),
         ]),
         Line::from(vec![
+            Span::raw("  b        ").bold(),
+            Span::raw("builder: aquascape, spawn, settings,"),
+        ]),
+        Line::from(vec![
+            Span::raw("           ").bold(),
+            Span::raw("content packs (←→ tabs, ↑↓, Enter)"),
+        ]),
+        Line::from(vec![
+            Span::raw("   in b    ").bold(),
+            Span::raw(", . move hardscape  x remove"),
+        ]),
+        Line::from(vec![
+            Span::raw("           ").bold(),
+            Span::raw("+ - adjust  r reload content"),
+        ]),
+        Line::from(vec![
             Span::raw("  Tab      ").bold(),
             Span::raw("inspect next creature"),
         ]),
@@ -497,15 +746,75 @@ fn draw_help(frame: &mut Frame) {
             Span::raw("  S-Tab    ").bold(),
             Span::raw("inspect previous creature"),
         ]),
+        Line::from(vec![
+            Span::raw("  click    ").bold(),
+            Span::raw("inspect the creature under the mouse"),
+        ]),
     ];
     let height = lines.len() as u16 + 2;
-    let area = centered(frame.area(), 44, height);
+    let area = centered(frame.area(), 50, height);
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
                 .title(" Help "),
+        ),
+        area,
+    );
+}
+
+/// What each food is for, as the feed selector describes it.
+fn food_blurb(kind: FoodKind) -> &'static str {
+    match kind {
+        FoodKind::Flakes => "floats, then drifts down: tetras, angels",
+        FoodKind::Wafers => "sinks fast to the gravel: corys, cleaners",
+        FoodKind::Bloodworms => "protein treat: colour + breeding; fouls",
+        FoodKind::Veggie => "sinks: snails, shrimp, greens for angels",
+    }
+}
+
+/// The compact feed selector: pick a food and drop it.
+fn draw_feed(frame: &mut Frame, world: &World, selected: FoodKind) {
+    let mut lines = vec![Line::default()];
+    for kind in FoodKind::ALL {
+        let chosen = kind == selected;
+        let marker = if chosen { "▶ " } else { "  " };
+        let name_style = if chosen {
+            Style::new()
+                .fg(food_color(kind))
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::new()
+                .fg(food_color(kind))
+                .add_modifier(Modifier::BOLD)
+        };
+        lines.push(Line::from(vec![
+            Span::raw(format!(" {marker}")),
+            Span::styled(kind.key().to_string(), Style::new().fg(Color::Cyan).bold()),
+            Span::raw(" "),
+            Span::styled(kind.name(), name_style),
+        ]));
+        lines.push(Line::from(
+            Span::raw(format!("      {}", food_blurb(kind))).gray(),
+        ));
+    }
+    lines.push(Line::default());
+    let in_tank = world.food.len();
+    lines.push(Line::from(
+        Span::raw(format!(" {in_tank} pieces of food in the tank")).gray(),
+    ));
+    let height = lines.len() as u16 + 2;
+    let area = centered(frame.area(), 50, height);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(" Feed ")
+                .title_bottom(
+                    Line::from(" Tab/↑↓ choose · Enter drop · 1-4 quick · Esc ").centered(),
+                ),
         ),
         area,
     );
@@ -580,18 +889,55 @@ fn water_status(quality: f32) -> (&'static str, Color) {
     }
 }
 
-/// The "While you were away..." summary: time away, births, deaths, growth,
-/// how the plants, algae and water changed, and what needs doing now.
+fn ph_color(ph: f32) -> Color {
+    match ph {
+        p if (6.4..=7.6).contains(&p) => Color::LightCyan,
+        p if (6.0..=8.0).contains(&p) => Color::Yellow,
+        _ => Color::LightRed,
+    }
+}
+
+fn ammonia_color(ammonia: f32) -> Color {
+    match ammonia {
+        a if a < 0.25 => Color::Green,
+        a if a < 1.0 => Color::Yellow,
+        _ => Color::Red,
+    }
+}
+
+fn nitrate_color(nitrate: f32) -> Color {
+    match nitrate {
+        n if n < 20.0 => Color::Green,
+        n if n < 40.0 => Color::Yellow,
+        _ => Color::Red,
+    }
+}
+
+/// The "While you were away..." summary: time away, births, deaths (eaten
+/// ones included), growth, fin nips, how the plants, algae and water
+/// chemistry changed, and what needs doing now.
+///
+/// Every line is drawn in bright, high-contrast colours: never `DarkGray`
+/// or `DIM`, which wash out against the dark tank.
 fn draw_away(frame: &mut Frame, world: &World, report: &OfflineReport) {
     /// Most deaths or milestones listed before "+N more".
     const LIST_LIMIT: usize = 4;
-    let label = |text: &str| Span::raw(format!(" {text:<8} ")).dark_gray();
+    let label = |text: &str| {
+        Span::styled(
+            format!(" {text:<8} "),
+            Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
+        )
+    };
     let indent = || Span::raw(" ".repeat(10));
-    let none = || Span::raw("none").dark_gray();
+    let none = || Span::raw("none").gray();
+    let arrow = || Span::raw(" \u{2192} ").white();
+    let bold = |text: String, color: Color| {
+        Span::styled(text, Style::new().fg(color).add_modifier(Modifier::BOLD))
+    };
 
     let mut lines = vec![
         Line::from(vec![
-            Span::raw("Away for ").dark_gray(),
+            Span::raw("Away for ").gray(),
             Span::raw(format_age(report.away.as_secs())).bold(),
         ])
         .centered(),
@@ -599,7 +945,7 @@ fn draw_away(frame: &mut Frame, world: &World, report: &OfflineReport) {
     if report.simulated.is_zero() && !report.away.is_zero() {
         lines.push(
             Line::from("(catch-up is off: offline_catchup_cap_hours = 0)")
-                .dark_gray()
+                .gray()
                 .centered(),
         );
     } else if report.capped() {
@@ -608,7 +954,7 @@ fn draw_away(frame: &mut Frame, world: &World, report: &OfflineReport) {
                 "(the tank caught up on the last {})",
                 format_age(report.simulated.as_secs())
             ))
-            .dark_gray()
+            .gray()
             .centered(),
         );
     }
@@ -648,34 +994,80 @@ fn draw_away(frame: &mut Frame, world: &World, report: &OfflineReport) {
         if items.len() > LIST_LIMIT {
             lines.push(Line::from(vec![
                 indent(),
-                Span::raw(format!("+{} more", items.len() - LIST_LIMIT)).dark_gray(),
+                Span::raw(format!("+{} more", items.len() - LIST_LIMIT)).gray(),
             ]));
         }
     }
 
-    lines.push(Line::from(vec![
+    if report.fins_nipped > 0 {
+        lines.push(Line::from(vec![
+            label("Fins"),
+            Span::raw(format!(
+                "{} fin {} by tankmates",
+                report.fins_nipped,
+                if report.fins_nipped == 1 {
+                    "nip"
+                } else {
+                    "nips"
+                }
+            ))
+            .light_magenta(),
+        ]));
+    }
+
+    let mut plants = vec![
         label("Plants"),
-        Span::raw(format!(
-            "{} \u{2192} {}",
-            report.plants_before, report.plants_after
-        )),
-    ]));
+        Span::raw(report.plants_before.to_string()).white(),
+        arrow(),
+        Span::raw(report.plants_after.to_string()).white(),
+    ];
+    let growth = report.plant_growth_percent();
+    if growth.abs() >= 0.5 {
+        plants.push(Span::raw(format!(", {growth:+.0}% growth")).light_green());
+    }
+    if report.plants_overgrown > 0 {
+        plants.push(Span::raw(format!(", {} overgrown", report.plants_overgrown)).yellow());
+    }
+    lines.push(Line::from(plants));
     lines.push(Line::from(vec![
         label("Algae"),
         Span::raw(format!(
             "{} \u{2192} {} patches",
             report.algae_before, report.algae_after
-        )),
+        ))
+        .white(),
     ]));
     let (status, color) = water_status(world.water_quality);
     lines.push(Line::from(vec![
         label("Water"),
-        Span::raw(format!("{:.0}% \u{2192} ", report.water_before.floor())),
-        Span::styled(
+        Span::raw(format!("{:.0}%", report.water_before.floor())).white(),
+        arrow(),
+        bold(
             format!("{:.0}% {status}", world.water_quality.floor()),
-            Style::new().fg(color).bold(),
+            color,
         ),
-        Span::raw(format!(", {:.1} \u{b0}C", world.temperature)).dark_gray(),
+        Span::raw(format!(", {:.1} \u{b0}C", world.temperature_c)).light_cyan(),
+    ]));
+    lines.push(Line::from(vec![
+        label("Chem"),
+        Span::raw("pH ").white(),
+        Span::raw(format!("{:.1}", report.ph_before)).white(),
+        arrow(),
+        bold(format!("{:.1}", world.ph), ph_color(world.ph)),
+        Span::raw("  NH3 ").white(),
+        Span::raw(format!("{:.1}", report.ammonia_before)).white(),
+        arrow(),
+        bold(
+            format!("{:.1}", world.ammonia),
+            ammonia_color(world.ammonia),
+        ),
+        Span::raw("  NO3 ").white(),
+        Span::raw(format!("{:.0}", report.nitrate_before.round())).white(),
+        arrow(),
+        bold(
+            format!("{:.0}", world.nitrate.round()),
+            nitrate_color(world.nitrate),
+        ),
     ]));
     lines.push(Line::from(vec![
         label("Points"),
@@ -713,10 +1105,15 @@ fn draw_away(frame: &mut Frame, world: &World, report: &OfflineReport) {
     }
 
     lines.push(Line::default());
-    lines.push(Line::from("Enter / Esc to continue").italic().centered());
+    lines.push(
+        Line::from("Enter / Esc to continue")
+            .white()
+            .italic()
+            .centered(),
+    );
 
     let area = frame.area();
-    let width = 62.min(area.width);
+    let width = 78.min(area.width);
     let height = (lines.len() as u16 + 2).min(area.height);
     let area = centered(area, width, height);
     frame.render_widget(Clear, area);
@@ -810,20 +1207,63 @@ fn variant_label(variant: ColorVariant) -> &'static str {
 
 fn status_color(status: Status) -> Color {
     match status {
-        Status::Wandering => Color::Gray,
-        Status::Foraging => Color::LightYellow,
+        Status::Wandering | Status::Resting => Color::Gray,
+        Status::Schooling | Status::Shoaling => Color::LightCyan,
+        Status::Foraging | Status::Sifting => Color::LightYellow,
+        Status::Sparring => Color::Cyan,
+        Status::AirGulp => BUBBLE,
+        Status::GlassSurfing | Status::Lethargic => Color::Rgb(255, 170, 60),
         Status::Courting => HEART,
-        Status::Hunting => Color::LightRed,
+        Status::GuardingNest => EGG,
+        Status::Territorial | Status::FinNipping => Color::LightMagenta,
+        Status::Grazing => WEED,
+        Status::Hunting | Status::AmbushHunting => Color::LightRed,
         Status::Berried => BERRY,
-        Status::Hidden => WEED,
+        Status::Hiding => WEED,
         Status::Sick => Color::LightGreen,
-        Status::Dead => Color::DarkGray,
+        Status::Dead => Color::Gray,
     }
 }
 
-/// The inspector card, tucked into the tank corner away from the creature.
-fn draw_inspector(frame: &mut Frame, tank: Rect, world: &World, info: &CreatureInfo) {
-    let label = |s: &'static str| Span::raw(format!(" {s:<7} ")).dark_gray();
+/// Width of the inspector card, in cells.
+const INSPECTOR_WIDTH: u16 = 36;
+/// Height of the inspector card, in cells. Fixed, so the card never grows
+/// or shrinks as the creature's status changes.
+const INSPECTOR_HEIGHT: u16 = 17;
+
+/// Where the inspector card sits: pinned to the top-left of the tank.
+pub fn inspector_rect(tank: Rect) -> Rect {
+    Rect::new(
+        tank.x,
+        tank.y,
+        INSPECTOR_WIDTH.min(tank.width),
+        INSPECTOR_HEIGHT.min(tank.height),
+    )
+}
+
+/// Greedy word wrap of `text` into rows of at most `width` characters.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for word in text.split_whitespace() {
+        let fits = row.chars().count() + 1 + word.chars().count() <= width;
+        if !row.is_empty() && !fits {
+            rows.push(std::mem::take(&mut row));
+        }
+        if !row.is_empty() {
+            row.push(' ');
+        }
+        row.push_str(word);
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+/// The inspector card, pinned to the top-left corner of the tank.
+fn draw_inspector(frame: &mut Frame, tank: Rect, info: &CreatureInfo) {
+    let label = |s: &'static str| Span::raw(format!(" {s:<7} ")).gray();
     let bar_color = |v: f32, good_high: bool| {
         let good = if good_high { v } else { 100.0 - v };
         match good {
@@ -863,6 +1303,24 @@ fn draw_inspector(frame: &mut Frame, tank: Rect, world: &World, info: &CreatureI
             Span::raw(format!(" {:>3.0}%", info.health)),
         ]),
         Line::from(vec![
+            label("Stress"),
+            Span::styled(
+                meter(info.stress, 8),
+                Style::new().fg(bar_color(info.stress, false)),
+            ),
+            Span::raw(format!(" {:>3.0}%", info.stress)),
+        ]),
+    ];
+    let mut lines = lines;
+    if let Some(variety) = info.nutrition_variety {
+        lines.push(Line::from(vec![
+            label("Diet"),
+            Span::styled(meter(variety, 8), Style::new().fg(bar_color(variety, true))),
+            Span::raw(format!(" {variety:>3.0}%")),
+        ]));
+    }
+    lines.extend([
+        Line::from(vec![
             label("Color"),
             Span::raw(variant_label(info.color_variant)),
         ]),
@@ -873,33 +1331,43 @@ fn draw_inspector(frame: &mut Frame, tank: Rect, world: &World, info: &CreatureI
                 Style::new().fg(status_color(info.status)).bold(),
             ),
         ]),
-    ];
-
-    let width = 30.min(tank.width);
-    let height = (lines.len() as u16 + 2).min(tank.height);
-    if width < 4 || height < 3 {
+    ]);
+    if let Some(note) = &info.note {
+        lines.push(Line::from(vec![
+            label("Note"),
+            Span::styled(note.clone(), Style::new().fg(Color::LightYellow)),
+        ]));
+    }
+    let area = inspector_rect(tank);
+    if area.width < 4 || area.height < 3 {
         return;
     }
-    // Sit in the top corner on the opposite side from the creature.
-    let on_right = info.x < f32::from(world.width) * 0.5;
-    let x = if on_right {
-        tank.x + tank.width - width
-    } else {
-        tank.x
-    };
-    let area = Rect::new(x, tank.y, width, height);
+    // What the behaviour means for the tank, wrapped to whatever rows the
+    // fixed-size card has left.
+    let room = usize::from(area.height - 2).saturating_sub(lines.len());
+    let tip_width = usize::from(area.width.saturating_sub(4)).max(8);
+    let tip = wrap_words(info.status.tooltip(), tip_width);
+    let cut = tip.len() > room;
+    for (i, row) in tip.into_iter().take(room).enumerate() {
+        let row = if cut && i + 1 == room {
+            format!("{row}…")
+        } else {
+            row
+        };
+        lines.push(Line::from(Span::styled(
+            format!(" {row}"),
+            Style::new().fg(Color::Gray).italic(),
+        )));
+    }
+
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::bordered()
-                .border_type(BorderType::Rounded)
-                .border_style(Style::new().fg(MARKER))
+                .border_type(BorderType::Plain)
+                .border_style(Style::new().fg(MARKER).add_modifier(Modifier::BOLD))
                 .title(Line::from(format!(" {} ", info.name)).bold())
-                .title_bottom(
-                    Line::from(" Tab next · Esc close ")
-                        .dark_gray()
-                        .right_aligned(),
-                ),
+                .title_bottom(Line::from(" Tab next · Esc close ").white().right_aligned()),
         ),
         area,
     );
@@ -948,7 +1416,7 @@ mod tests {
 
     fn render_ui(width: u16, height: u16, world: &World, ui: &UiState) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|f| draw(f, world, ui)).unwrap();
+        terminal.draw(|f| draw(f, world, &mut ui.clone())).unwrap();
         terminal
     }
 
@@ -969,6 +1437,14 @@ mod tests {
         report.deaths = (1..=6)
             .map(|i| format!("Fish {i} the guppy (old age)"))
             .collect();
+        report.fins_nipped = 3;
+        report.plants_overgrown = 2;
+        report.plant_growth_before = 10.0;
+        report.plant_growth_after = 13.5;
+        report.ph_before = 7.0;
+        world.ph = 6.6;
+        world.ammonia = 0.4;
+        world.nitrate = 18.0;
         let terminal = render_ui(100, 40, &world, &away_ui(report));
         let text = screen_text(&terminal);
         for expected in [
@@ -979,8 +1455,16 @@ mod tests {
             "Fish 1 the guppy (old age)",
             "+2 more",
             "Plants",
+            "+35% growth",
+            "2 overgrown",
             "Algae",
             "Water",
+            "pH 7.0 \u{2192} 6.6",
+            "NH3",
+            "\u{2192} 0.4",
+            "NO3",
+            "\u{2192} 18",
+            "3 fin nips",
             "TP",
             "Enter / Esc to continue",
         ] {
@@ -1054,6 +1538,23 @@ mod tests {
             .collect()
     }
 
+    /// Screen cells styled `DarkGray` or `DIM`, which read poorly against the
+    /// dark tank. Overlays clear their rectangle before drawing, so any cell
+    /// an overlay *adds* to this set is text the overlay itself dimmed.
+    fn problem_cells(terminal: &Terminal<TestBackend>) -> std::collections::HashSet<(u16, u16)> {
+        let buf = terminal.backend().buffer();
+        let mut cells = std::collections::HashSet::new();
+        for y in buf.area.y..buf.area.y + buf.area.height {
+            for x in buf.area.x..buf.area.x + buf.area.width {
+                let cell = buf.cell((x, y)).unwrap();
+                if cell.fg == Color::DarkGray || cell.modifier.contains(Modifier::DIM) {
+                    cells.insert((x, y));
+                }
+            }
+        }
+        cells
+    }
+
     #[test]
     fn inspector_card_shows_the_selected_creature() {
         let size = tank_size(Size::new(100, 40));
@@ -1065,7 +1566,7 @@ mod tests {
                 selected: Some(who),
                 ..Default::default()
             };
-            terminal.draw(|f| draw(f, &world, &ui)).unwrap();
+            terminal.draw(|f| draw(f, &world, &mut ui.clone())).unwrap();
             let text = screen_text(&terminal);
             assert!(text.contains(&info.name), "name {} missing", info.name);
             assert!(text.contains(&info.species_name));
@@ -1073,7 +1574,19 @@ mod tests {
                 assert!(text.contains(field), "{field} missing");
             }
             assert!(text.contains(info.status.label()));
-            assert!(text.contains('▼') || text.contains('▲'), "no marker");
+            // The pinned card may sit over a creature in the top-left corner;
+            // anywhere else the marker must show.
+            let tank = tank_rect(Size::new(100, 40));
+            let card = inspector_rect(tank);
+            let (cx, cy) = (
+                tank.x + info.x.round() as u16,
+                tank.y + info.y.round() as u16,
+            );
+            let under_card = cx <= card.right() + 1 && cy <= card.bottom() + 1;
+            assert!(
+                under_card || text.contains('▼') || text.contains('▲'),
+                "no marker"
+            );
         }
     }
 
@@ -1091,7 +1604,7 @@ mod tests {
                     selected,
                     ..Default::default()
                 };
-                terminal.draw(|f| draw(f, &world, &ui)).unwrap();
+                terminal.draw(|f| draw(f, &world, &mut ui.clone())).unwrap();
             }
         }
     }
@@ -1184,6 +1697,370 @@ mod tests {
     }
 
     #[test]
+    fn modal_overlays_avoid_dark_gray_and_dim() {
+        use std::collections::HashSet;
+        let size = tank_size(Size::new(120, 40));
+        let mut world = World::with_seed(size.width, size.height, 7);
+        let report = world.catch_up(std::time::Duration::from_secs(30 * 3600));
+
+        let baseline = problem_cells(&render_ui(120, 40, &world, &UiState::default()));
+
+        for (name, ui) in [
+            (
+                "help",
+                UiState {
+                    modal: Some(Modal::Help),
+                    ..Default::default()
+                },
+            ),
+            (
+                "shop",
+                UiState {
+                    modal: Some(Modal::Shop),
+                    ..Default::default()
+                },
+            ),
+            (
+                "feed",
+                UiState {
+                    modal: Some(Modal::Feed),
+                    ..Default::default()
+                },
+            ),
+            ("away", away_ui(report)),
+            (
+                "builder aquascape",
+                UiState {
+                    modal: Some(Modal::Builder),
+                    ..Default::default()
+                },
+            ),
+            (
+                "builder parameters",
+                UiState {
+                    modal: Some(Modal::Builder),
+                    builder: builder_on(builder::BuilderTab::Parameters),
+                    ..Default::default()
+                },
+            ),
+            (
+                "builder content",
+                UiState {
+                    modal: Some(Modal::Builder),
+                    builder: builder_on(builder::BuilderTab::Content),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let after = problem_cells(&render_ui(120, 40, &world, &ui));
+            let leaked: HashSet<_> = after.difference(&baseline).copied().collect();
+            assert!(
+                leaked.is_empty(),
+                "{name} modal introduces DarkGray/DIM at {leaked:?}"
+            );
+        }
+
+        // The inspector card is a popup overlay too.
+        let who = world.living_creatures().into_iter().next().unwrap();
+        let ui = UiState {
+            selected: Some(who),
+            ..Default::default()
+        };
+        let after = problem_cells(&render_ui(120, 40, &world, &ui));
+        let leaked: HashSet<_> = after.difference(&baseline).copied().collect();
+        assert!(
+            leaked.is_empty(),
+            "inspector popup introduces DarkGray/DIM at {leaked:?}"
+        );
+    }
+
+    fn builder_on(tab: builder::BuilderTab) -> BuilderState {
+        let mut state = BuilderState::default();
+        state.tab = tab;
+        state
+    }
+
+    #[test]
+    fn inspector_card_is_pinned_top_left_wherever_the_creature_swims() {
+        let size = tank_size(Size::new(110, 40));
+        let mut world = World::with_seed(size.width, size.height, 40);
+        let tank = tank_rect(Size::new(110, 40));
+        let card = inspector_rect(tank);
+        assert_eq!((card.x, card.y), (tank.x, tank.y));
+        let id = world.fish[0].id;
+        for (x, y) in [(2.0, 2.0), (100.0, 2.0), (100.0, 20.0), (50.0, 12.0)] {
+            world.fish[0].x = x;
+            world.fish[0].y = y;
+            world.fish[0].activity = crate::sim::entities::Activity::Idle;
+            let ui = UiState {
+                selected: Some(CreatureRef::Fish(id)),
+                ..Default::default()
+            };
+            let terminal = render_ui(110, 40, &world, &ui);
+            let buf = terminal.backend().buffer();
+            let corner = |cx, cy| buf.cell((cx, cy)).unwrap().symbol().to_string();
+            assert_eq!(
+                corner(card.x, card.y),
+                "┌",
+                "card moved for fish at {x},{y}"
+            );
+            assert_eq!(corner(card.right() - 1, card.bottom() - 1), "┘");
+        }
+    }
+
+    #[test]
+    fn builder_tabs_render_their_contents() {
+        let size = tank_size(Size::new(120, 40));
+        let world = World::with_seed(size.width, size.height, 41);
+        let mut ui = UiState {
+            modal: Some(Modal::Builder),
+            ..Default::default()
+        };
+        let text = screen_text(&render_ui(120, 40, &world, &ui));
+        for needle in [
+            "Builder",
+            "Aquascape & Spawn",
+            "Free build",
+            "In the tank",
+            "Place hardscape",
+            "Spawn fish",
+        ] {
+            assert!(text.contains(needle), "aquascape tab missing {needle:?}");
+        }
+        ui.builder = builder_on(builder::BuilderTab::Parameters);
+        let text = screen_text(&render_ui(120, 40, &world, &ui));
+        for needle in [
+            "Simulation speed",
+            "Target temperature",
+            "Lighting",
+            "Auto",
+            "Predation",
+            "Offline catch-up",
+        ] {
+            assert!(text.contains(needle), "parameters tab missing {needle:?}");
+        }
+        ui.builder = builder_on(builder::BuilderTab::Content);
+        let text = screen_text(&render_ui(120, 40, &world, &ui));
+        for needle in ["Warnings (", "Species (", "built-in", "r reload"] {
+            assert!(text.contains(needle), "content tab missing {needle:?}");
+        }
+        // Further sections are a scroll away.
+        let headings: String = builder::builder_rows(&world, builder::BuilderTab::Content)
+            .iter()
+            .map(|r| r.line.to_string())
+            .collect();
+        for needle in ["Plants (", "Decor ("] {
+            assert!(headings.contains(needle), "content tab missing {needle:?}");
+        }
+        for (w, h) in [(0, 0), (1, 1), (10, 5), (30, 8), (200, 6)] {
+            let size = tank_size(Size::new(w, h));
+            let world = World::with_seed(size.width, size.height, 42);
+            for tab in builder::BuilderTab::ALL {
+                ui.builder = builder_on(tab);
+                render_ui(w, h, &world, &ui);
+            }
+        }
+    }
+
+    #[test]
+    fn builder_marks_the_highlighted_hardscape() {
+        let size = tank_size(Size::new(120, 40));
+        let mut world = World::with_seed(size.width, size.height, 43);
+        world.decorations.clear();
+        let id = world.place_decoration("rock", 10).unwrap();
+        let mut ui = UiState {
+            modal: Some(Modal::Builder),
+            ..Default::default()
+        };
+        let rows = builder::builder_rows(&world, builder::BuilderTab::Aquascape);
+        ui.builder.select_action(&rows, &BuilderAction::Placed(id));
+        let text = screen_text(&render_ui(120, 40, &world, &ui));
+        assert!(text.contains('▼'), "no marker over the highlighted rock");
+    }
+
+    #[test]
+    fn aerators_send_up_streams_of_growing_bubbles() {
+        let size = tank_size(Size::new(100, 40));
+        let mut world = World::with_seed(size.width, size.height, 44);
+        world.decorations.clear();
+        world.plants.clear();
+        world.fish.clear();
+        world.invertebrates.clear();
+        world.place_decoration("air_stone", 20).unwrap();
+        let tank = tank_rect(Size::new(100, 40));
+        let mut seen = std::collections::HashSet::new();
+        for tick in 0..6 {
+            world.tick = tick;
+            let terminal = render(100, 40, &world, None);
+            let buf = terminal.backend().buffer();
+            for y in 0..world.water_rows() {
+                for x in 18..23 {
+                    let cell = buf.cell((tank.x + x, tank.y + y)).unwrap();
+                    if cell.fg == BUBBLE {
+                        seen.insert((cell.symbol().to_string(), y < world.water_rows() / 3));
+                    }
+                }
+            }
+        }
+        assert!(
+            seen.contains(&("O".to_string(), true)),
+            "big bubbles near the top: {seen:?}"
+        );
+        assert!(
+            seen.contains(&(".".to_string(), false)),
+            "specks near the stone: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|(g, _)| g == "o"),
+            "mid-size bubbles: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn water_tint_follows_the_lights_and_the_override() {
+        use crate::sim::config::LightingMode;
+        let size = tank_size(Size::new(100, 40));
+        let mut world = World::with_seed(size.width, size.height, 45);
+        world.plants.clear();
+        let bg = |world: &World| {
+            render(100, 40, world, None)
+                .backend()
+                .buffer()
+                .cell((3, 3))
+                .unwrap()
+                .bg
+        };
+        let mut tints = Vec::new();
+        for mode in [LightingMode::Day, LightingMode::Dusk, LightingMode::Night] {
+            world.config.lighting_mode = mode;
+            tints.push(bg(&world));
+        }
+        assert_ne!(tints[0], tints[1]);
+        assert_ne!(tints[1], tints[2]);
+        let Color::Rgb(r, g, b) = tints[2] else {
+            panic!()
+        };
+        let Color::Rgb(dr, dg, db) = tints[0] else {
+            panic!()
+        };
+        assert!(
+            u16::from(r) + u16::from(g) + u16::from(b)
+                < u16::from(dr) + u16::from(dg) + u16::from(db)
+        );
+
+        // Auto follows the clock: midnight looks like the pinned night.
+        world.config.lighting_mode = LightingMode::Auto;
+        world.clock_secs = 0.0;
+        assert_eq!(bg(&world), tints[2]);
+        world.clock_secs = 12.0 * 3600.0;
+        assert_eq!(bg(&world), tints[0]);
+
+        world.config.lighting_mode = LightingMode::Night;
+        let text = screen_text(&render(160, 30, &world, None));
+        assert!(
+            text.contains("Night"),
+            "HUD should say the lights are pinned"
+        );
+        assert!(text.contains("build"), "HUD should list the builder key");
+    }
+
+    #[test]
+    fn inspector_explains_the_behaviour_and_what_it_means() {
+        let size = tank_size(Size::new(110, 40));
+        let mut world = World::with_seed(size.width, size.height, 35);
+        let cory = world
+            .fish
+            .iter()
+            .position(|f| f.species_id == "corydoras_catfish")
+            .unwrap();
+        world.fish[cory].activity = crate::sim::entities::Activity::GlassSurfing {
+            left: 10.0,
+            right_wall: true,
+        };
+        let ui = UiState {
+            selected: Some(CreatureRef::Fish(world.fish[cory].id)),
+            ..Default::default()
+        };
+        let text = screen_text(&render_ui(110, 40, &world, &ui));
+        assert!(text.contains("Glass Surfing"), "status label missing");
+        assert!(
+            text.contains("Frantically swimming"),
+            "the card should explain the behaviour:\n{text}"
+        );
+    }
+
+    #[test]
+    fn tooltips_wrap_to_the_card() {
+        let rows = wrap_words("one two three four five six seven", 10);
+        assert_eq!(rows, ["one two", "three four", "five six", "seven"]);
+        assert!(rows.iter().all(|r| r.chars().count() <= 10));
+        assert!(wrap_words("", 10).is_empty());
+        // A word longer than the width gets its own row rather than vanishing.
+        assert_eq!(
+            wrap_words("a extraordinarily b", 5),
+            ["a", "extraordinarily", "b"]
+        );
+    }
+
+    #[test]
+    fn nest_eggs_render_on_their_leaf() {
+        let size = tank_size(Size::new(100, 40));
+        let mut world = World::with_seed(size.width, size.height, 36);
+        let (a, b) = (world.fish[3].id, world.fish[4].id);
+        world.nests.push(crate::sim::nesting::FishNest {
+            species_id: "angelfish".into(),
+            x: 30.0,
+            y: 10.0,
+            parents: [a, b],
+            eggs: 3,
+            incubate_secs: 0.0,
+            guard_left: None,
+            first_clutch: true,
+            variants: [ColorVariant::Standard; 2],
+            generation: 2,
+        });
+        let terminal = render_ui(100, 40, &world, &UiState::default());
+        let buf = terminal.backend().buffer();
+        let tank = tank_rect(Size::new(100, 40));
+        let eggs = (29..32)
+            .filter(|&x| buf.cell((tank.x + x, tank.y + 10)).unwrap().symbol() == "°")
+            .count();
+        assert!(eggs >= 2, "expected eggs drawn on the leaf, saw {eggs}");
+    }
+
+    #[test]
+    fn status_colors_stay_readable() {
+        use Status::*;
+        for status in [
+            Wandering,
+            Schooling,
+            Shoaling,
+            Foraging,
+            Sifting,
+            Resting,
+            AirGulp,
+            GlassSurfing,
+            Hiding,
+            Sparring,
+            Lethargic,
+            Courting,
+            GuardingNest,
+            Territorial,
+            Hunting,
+            AmbushHunting,
+            Berried,
+            Sick,
+            Dead,
+        ] {
+            assert_ne!(
+                status_color(status),
+                Color::DarkGray,
+                "{status:?} is too dim for a dark tank"
+            );
+        }
+    }
+
+    #[test]
     fn shop_lists_hardscape_and_plant_varieties_and_tank_renders_decor() {
         let size = tank_size(Size::new(100, 40));
         let mut world = World::with_seed(size.width, size.height, 14);
@@ -1197,7 +2074,11 @@ mod tests {
         assert!(tank_text.contains('|'), "rock cave should render");
 
         let shop_items = world.shop_items();
-        assert!(shop_items.iter().any(|i| i.category == ShopCategory::Hardscape));
+        assert!(
+            shop_items
+                .iter()
+                .any(|i| i.category == ShopCategory::Hardscape)
+        );
         for id in [
             "rock",
             "flat_slate",
@@ -1231,5 +2112,95 @@ mod tests {
                 .collect();
             assert!(text.contains('o') || text.contains('>') || text.contains('<'));
         }
+    }
+
+    #[test]
+    fn feed_selector_lists_every_food_and_marks_the_choice() {
+        let size = tank_size(Size::new(100, 40));
+        let mut world = World::with_seed(size.width, size.height, 30);
+        world.active_food = FoodKind::Bloodworms;
+        let ui = UiState {
+            modal: Some(Modal::Feed),
+            ..Default::default()
+        };
+        let text = screen_text(&render_ui(100, 40, &world, &ui));
+        for kind in FoodKind::ALL {
+            assert!(
+                text.contains(kind.name()),
+                "selector missing {}",
+                kind.name()
+            );
+        }
+        assert!(text.contains("▶ 3"), "the chosen food should be marked");
+        // Even a cramped terminal draws it without panicking.
+        render_ui(20, 6, &world, &ui);
+    }
+
+    #[test]
+    fn hud_shows_the_selected_food_and_where_the_heater_is_headed() {
+        let size = tank_size(Size::new(160, 30));
+        let mut world = World::with_seed(size.width, size.height, 31);
+        world.active_food = FoodKind::Wafers;
+        let ui = UiState::default();
+        let text = screen_text(&render_ui(160, 30, &world, &ui));
+        assert!(text.contains("feed Wafers"), "HUD should name the food");
+        assert!(!text.contains("→"), "no heater arrow at the setpoint");
+
+        world.adjust_heater(4);
+        let text = screen_text(&render_ui(160, 30, &world, &ui));
+        assert!(text.contains("→ 27.0"), "HUD should show the heater target");
+    }
+
+    #[test]
+    fn inspector_shows_stress_diet_and_what_is_wrong() {
+        let size = tank_size(Size::new(100, 40));
+        let mut world = World::with_seed(size.width, size.height, 32);
+        world.temperature_c = 21.0;
+        let neon = world
+            .fish
+            .iter()
+            .find(|f| f.species_id == "neon_tetra")
+            .unwrap()
+            .id;
+        let ui = UiState {
+            selected: Some(CreatureRef::Fish(neon)),
+            ..Default::default()
+        };
+        let text = screen_text(&render_ui(100, 40, &world, &ui));
+        assert!(text.contains("Stress"));
+        assert!(text.contains("Diet"));
+        assert!(
+            text.contains("too cold"),
+            "the card should say what's wrong"
+        );
+    }
+
+    #[test]
+    fn diet_and_condition_show_in_a_fish_colours() {
+        use crate::content::{ColorSpec, NamedColor};
+        use crate::ui::sprites::fish_color;
+        let world = World::with_seed(80, 24, 33);
+        let spec = ColorSpec::Named(NamedColor::LightCyan);
+        let mut fish = world.fish[0].clone();
+        let normal = fish_color(spec, &fish);
+        assert_eq!(normal, Color::LightCyan, "a healthy fish keeps its palette");
+
+        fish.nutrition_variety = 5.0;
+        let Color::Rgb(r, g, b) = fish_color(spec, &fish) else {
+            panic!("a faded fish should be tinted");
+        };
+        let spread = r.max(g).max(b) - r.min(g).min(b);
+        assert!(
+            spread < 30,
+            "a starved fish should look washed out: {r},{g},{b}"
+        );
+
+        fish.nutrition_variety = 100.0;
+        fish.diet.conditioning = 100.0;
+        let Color::Rgb(r, g, b) = fish_color(spec, &fish) else {
+            panic!("a conditioned fish should be tinted");
+        };
+        let vivid = r.max(g).max(b) - r.min(g).min(b);
+        assert!(vivid > 130, "a conditioned fish should glow: {r},{g},{b}");
     }
 }

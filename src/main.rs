@@ -7,17 +7,22 @@ use std::io::{self, Stdout};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Size;
 
-use content::ContentRegistry;
+use content::{ContentRegistry, FoodKind};
 use sim::World;
-use sim::config::SimulationConfig;
+use sim::builder::Nudge;
+use sim::config::{self, SimulationConfig};
 use sim::storage;
+use ui::builder::{BuilderAction, BuilderTab, builder_rows};
 use ui::{Modal, UiState};
 
 /// Render rate, independent of the simulation tick rate.
@@ -34,6 +39,8 @@ struct App {
     quit: bool,
     /// Where the tank is saved, or `None` if this session can't save.
     save_path: Option<PathBuf>,
+    /// Where settings are saved, or `None` if this session can't save them.
+    config_path: Option<PathBuf>,
 }
 
 impl App {
@@ -41,6 +48,7 @@ impl App {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
             Event::Resize(width, height) => self.resize(Size::new(width, height)),
+            Event::Mouse(mouse) => self.handle_mouse(mouse),
             _ => {}
         }
     }
@@ -51,12 +59,34 @@ impl App {
             self.quit = true;
             return;
         }
+        if self.ui.modal == Some(Modal::Builder) {
+            self.handle_builder_key(key.code);
+            return;
+        }
         match (self.ui.modal, key.code) {
             (Some(Modal::Away), KeyCode::Enter | KeyCode::Char(' ')) => self.close_modal(),
             // Shop navigation.
             (Some(Modal::Shop), KeyCode::Up | KeyCode::Char('k')) => self.move_shop(-1),
             (Some(Modal::Shop), KeyCode::Down | KeyCode::Char('j')) => self.move_shop(1),
             (Some(Modal::Shop), KeyCode::Enter | KeyCode::Char(' ')) => self.buy_shop_selection(),
+            // Feed selector: Tab or the arrows choose, Enter or `f` drops it,
+            // and a number key picks that food and drops it in one go.
+            (
+                Some(Modal::Feed),
+                KeyCode::Tab | KeyCode::Down | KeyCode::Right | KeyCode::Char('j' | 'l'),
+            ) => self.world.active_food = self.world.active_food.cycle(true),
+            (
+                Some(Modal::Feed),
+                KeyCode::BackTab | KeyCode::Up | KeyCode::Left | KeyCode::Char('k' | 'h'),
+            ) => self.world.active_food = self.world.active_food.cycle(false),
+            (Some(Modal::Feed), KeyCode::Char(c)) if FoodKind::from_key(c).is_some() => {
+                self.world.active_food = FoodKind::from_key(c).unwrap_or_default();
+                self.feed_and_close();
+            }
+            (Some(Modal::Feed), KeyCode::Enter | KeyCode::Char(' ' | 'f')) => {
+                self.feed_and_close();
+            }
+            (Some(Modal::Feed), KeyCode::Char('F')) => self.close_modal(),
             (Some(_), KeyCode::Esc | KeyCode::Char('q' | '?' | 's')) => self.close_modal(),
             (Some(_), _) => {}
             // Tab cycles the inspector; Esc closes it before it quits.
@@ -66,8 +96,25 @@ impl App {
             (None, KeyCode::Esc | KeyCode::Char('q')) => self.quit = true,
             (None, KeyCode::Char('?')) => self.ui.modal = Some(Modal::Help),
             (None, KeyCode::Char('s')) => self.ui.modal = Some(Modal::Shop),
+            (None, KeyCode::Char('b')) => self.ui.modal = Some(Modal::Builder),
             (None, KeyCode::Char('f')) => {
-                self.world.feed();
+                self.world.feed(self.world.active_food);
+            }
+            (None, KeyCode::Char('F')) => self.ui.modal = Some(Modal::Feed),
+            (None, KeyCode::Char(c)) if FoodKind::from_key(c).is_some() => {
+                self.world.active_food = FoodKind::from_key(c).unwrap_or_default();
+                self.world.notify(format!(
+                    "Food: {} — press f to drop it",
+                    self.world.active_food.name()
+                ));
+            }
+            (None, KeyCode::Char('+' | '=')) => {
+                self.world.adjust_heater(1);
+                self.save_config();
+            }
+            (None, KeyCode::Char('-' | '_')) => {
+                self.world.adjust_heater(-1);
+                self.save_config();
             }
             (None, KeyCode::Char('w')) => self.world.water_change(),
             (None, KeyCode::Char('m')) => {
@@ -81,6 +128,105 @@ impl App {
             }
             (None, _) => {}
         }
+    }
+
+    /// Keys while the builder is open: arrows and Tab move between tabs and
+    /// rows, Enter/Space act on the highlighted row.
+    fn handle_builder_key(&mut self, code: KeyCode) {
+        let rows = builder_rows(&self.world, self.ui.builder.tab);
+        self.ui.builder.normalize(&rows);
+        let action = self.ui.builder.selected_action(&rows);
+        match code {
+            KeyCode::Esc | KeyCode::Char('b' | 'q') => self.close_modal(),
+            KeyCode::Right | KeyCode::Tab | KeyCode::Char('l') => self.switch_builder_tab(true),
+            KeyCode::Left | KeyCode::BackTab | KeyCode::Char('h') => {
+                self.switch_builder_tab(false);
+            }
+            KeyCode::Down | KeyCode::Char('j') => self.ui.builder.move_selection(&rows, 1),
+            KeyCode::Up | KeyCode::Char('k') => self.ui.builder.move_selection(&rows, -1),
+            KeyCode::PageDown => self.ui.builder.move_selection(&rows, 10),
+            KeyCode::PageUp => self.ui.builder.move_selection(&rows, -10),
+            KeyCode::Char('r') if self.ui.builder.tab == BuilderTab::Content => {
+                self.world.reload_content(ContentRegistry::load());
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => match action {
+                Some(BuilderAction::ToggleFreeBuild) => {
+                    self.world.config.free_build = !self.world.config.free_build;
+                    self.save_config();
+                }
+                Some(BuilderAction::Placed(id)) => {
+                    self.world.remove_decoration(id);
+                }
+                Some(BuilderAction::Add(id)) => self.builder_add(&id),
+                Some(BuilderAction::Param(param)) => {
+                    self.world.adjust_param(param, Nudge::Cycle);
+                    self.save_config();
+                }
+                Some(BuilderAction::Info) | None => {}
+            },
+            KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => {
+                if let Some(BuilderAction::Placed(id)) = action {
+                    self.world.remove_decoration(id);
+                }
+            }
+            KeyCode::Char(c @ (',' | '.' | '<' | '>' | '+' | '=' | '-' | '_')) => match action {
+                Some(BuilderAction::Placed(id)) => {
+                    let dx = match c {
+                        ',' | '-' | '_' => -1,
+                        '.' | '+' | '=' => 1,
+                        '<' => -5,
+                        _ => 5,
+                    };
+                    self.world.move_decoration(id, dx);
+                }
+                Some(BuilderAction::Param(param)) => {
+                    let up = matches!(c, '.' | '>' | '+' | '=');
+                    self.world
+                        .adjust_param(param, if up { Nudge::Up } else { Nudge::Down });
+                    self.save_config();
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn switch_builder_tab(&mut self, forward: bool) {
+        self.ui.builder.tab = self.ui.builder.tab.cycle(forward);
+        let rows = builder_rows(&self.world, self.ui.builder.tab);
+        self.ui.builder.normalize(&rows);
+    }
+
+    /// Place or spawn `id`, free in free-build mode. A new decoration gets
+    /// the highlight so it can be slid into place straight away.
+    fn builder_add(&mut self, id: &str) {
+        let before = self.world.decorations.last().map(|d| d.id);
+        let charge = !self.world.config.free_build;
+        if self.world.acquire(id, charge).is_ok()
+            && let Some(placed) = self.world.decorations.last().map(|d| d.id)
+            && Some(placed) != before
+        {
+            let rows = builder_rows(&self.world, self.ui.builder.tab);
+            self.ui
+                .builder
+                .select_action(&rows, &BuilderAction::Placed(placed));
+        }
+    }
+
+    /// Persist the settings; a failure shows in the HUD.
+    fn save_config(&mut self) {
+        if let Some(path) = &self.config_path
+            && let Err(err) = self.world.config.save(path)
+        {
+            let msg = format!("Couldn't save settings to {}: {err}", path.display());
+            self.world.notify(msg);
+        }
+    }
+
+    /// Drop the selected food and close the feed selector.
+    fn feed_and_close(&mut self) {
+        self.world.feed(self.world.active_food);
+        self.close_modal();
     }
 
     fn close_modal(&mut self) {
@@ -108,6 +254,29 @@ impl App {
         if let Err(err) = self.save() {
             self.world.notify(format!("Autosave failed: {err}"));
         }
+    }
+
+    /// A left click in the tank inspects the creature under the pointer, or
+    /// closes the inspector when it lands on open water.
+    fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.ui.modal.is_some() || mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return;
+        }
+        let Ok((cols, rows)) = terminal::size() else {
+            return;
+        };
+        let tank = ui::tank_rect(Size::new(cols, rows));
+        let at = ratatui::layout::Position::new(mouse.column, mouse.row);
+        if !tank.contains(at) {
+            return;
+        }
+        // A click on the inspector card itself leaves the selection alone.
+        if self.ui.selected.is_some() && ui::inspector_rect(tank).contains(at) {
+            return;
+        }
+        let x = f32::from(mouse.column - tank.x);
+        let y = f32::from(mouse.row - tank.y);
+        self.ui.selected = self.world.creature_at(x, y);
     }
 
     /// Select the next (or previous) living creature for the inspector.
@@ -152,11 +321,23 @@ fn run(terminal: &mut Term) -> io::Result<()> {
     let size = terminal.size()?;
     let tank = ui::tank_size(size);
     let save_path = storage::save_path();
+    let config_path = config::config_path();
+    let (sim_config, config_found, config_warning) =
+        match config_path.as_deref().map(SimulationConfig::load) {
+            Some(Ok(Some(found))) => (found, true, None),
+            Some(Ok(None)) | None => (SimulationConfig::default(), false, None),
+            Some(Err(err)) => (
+                SimulationConfig::default(),
+                false,
+                Some(format!("Couldn't read settings, using defaults ({err})")),
+            ),
+        };
+    let config_free_build = sim_config.free_build;
     let restored = storage::restore(
         save_path.as_deref(),
         tank.width,
         tank.height,
-        SimulationConfig::default(),
+        sim_config,
         ContentRegistry::load(),
         storage::unix_now(),
     );
@@ -165,12 +346,20 @@ fn run(terminal: &mut Term) -> io::Result<()> {
         ui: UiState::default(),
         quit: false,
         save_path: save_path.filter(|_| restored.can_save),
+        // Don't overwrite a settings file we couldn't read.
+        config_path: config_path.filter(|_| config_warning.is_none()),
     };
+    app.world.sync_heater(config_found);
+    // The save remembers whether this tank is a Free-Build sandbox; keep
+    // the settings file in step with it.
+    if !config_found || app.world.config.free_build != config_free_build {
+        app.save_config();
+    }
     if let Some(report) = restored.report {
         app.ui.away = Some(report);
         app.ui.modal = Some(Modal::Away);
     }
-    if let Some(warning) = restored.warning {
+    if let Some(warning) = restored.warning.or(config_warning) {
         app.world.notify(warning);
     }
 
@@ -190,7 +379,7 @@ fn play(terminal: &mut Term, app: &mut App) -> io::Result<()> {
 
     while !app.quit {
         let frame_start = Instant::now();
-        terminal.draw(|frame| ui::draw(frame, &app.world, &app.ui))?;
+        terminal.draw(|frame| ui::draw(frame, &app.world, &mut app.ui))?;
 
         // Handle input until this frame's time is up, without blocking past it.
         let deadline = frame_start + frame_duration;
@@ -227,7 +416,12 @@ fn play(terminal: &mut Term, app: &mut App) -> io::Result<()> {
 fn setup_terminal() -> io::Result<Term> {
     terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
-    if let Err(err) = execute!(stdout, EnterAlternateScreen, cursor::Hide) {
+    if let Err(err) = execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        cursor::Hide
+    ) {
         restore_terminal();
         return Err(err);
     }
@@ -237,7 +431,12 @@ fn setup_terminal() -> io::Result<Term> {
 /// Best-effort terminal restore. Safe to call more than once.
 fn restore_terminal() {
     let _ = terminal::disable_raw_mode();
-    let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
+    let _ = execute!(
+        io::stdout(),
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        cursor::Show
+    );
 }
 
 /// Restore the terminal before the default hook prints the panic message,

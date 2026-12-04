@@ -104,11 +104,7 @@ impl SpriteAtlas {
         let mut plants = HashMap::new();
         for def in registry.plants.iter() {
             if let PlantArt::Staged(art) = &def.art {
-                let stages = art
-                    .stages
-                    .iter()
-                    .map(CompiledSprite::from_sprite)
-                    .collect();
+                let stages = art.stages.iter().map(CompiledSprite::from_sprite).collect();
                 plants.insert(def.id.clone(), stages);
             }
         }
@@ -530,12 +526,21 @@ const DEAD_COLOR: Color = Color::Rgb(120, 120, 112);
 /// Murky green a sick fish fades toward as its illness worsens.
 const SICKLY: (u8, u8, u8) = (150, 170, 70);
 
-/// The colour of one sprite cell of `fish`, including variant, sickness and death tints.
+/// How far vibrancy must stray from normal before the colours change, so a
+/// healthy fish keeps its exact palette (including named terminal colours).
+const VIBRANCY_DEADBAND: f32 = 0.03;
+
+/// The colour of one sprite cell of `fish`, including variant, condition,
+/// sickness and death tints.
 pub fn fish_color(spec: ColorSpec, fish: &Fish) -> Color {
     if !fish.is_alive() {
         return DEAD_COLOR;
     }
-    let base = apply_color_variant(spec, fish.color_variant);
+    let base = apply_vibrancy(
+        apply_color_variant(spec, fish.color_variant),
+        spec,
+        fish.vibrancy(),
+    );
     let Some(sickness) = fish.sickness else {
         return base;
     };
@@ -550,6 +555,29 @@ pub fn fish_color(spec: ColorSpec, fish: &Fish) -> Color {
             .clamp(0.0, 255.0) as u8
     };
     Color::Rgb(blend(r, SICKLY.0), blend(g, SICKLY.1), blend(b, SICKLY.2))
+}
+
+/// Saturate (`vibrancy > 1`) or fade (`< 1`) `color`: a poorly kept fish
+/// loses its colour toward a dull grey, a conditioned one glows. `spec` gives
+/// the RGB for a named terminal colour.
+pub fn apply_vibrancy(color: Color, spec: ColorSpec, vibrancy: f32) -> Color {
+    if !vibrancy.is_finite() || (vibrancy - 1.0).abs() < VIBRANCY_DEADBAND {
+        return color;
+    }
+    let (r, g, b) = match color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => spec_to_rgb(spec),
+    };
+    let v = vibrancy.clamp(0.0, 1.25);
+    let lum = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+    // Faded fish also darken a touch, so they look washed out, not pastel.
+    let shade = 0.7 + 0.3 * v.min(1.0);
+    let channel = |c: u8| -> u8 {
+        ((lum + (f32::from(c) - lum) * v) * shade)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color::Rgb(channel(r), channel(g), channel(b))
 }
 
 /// Convert a content [`ColorSpec`] into a `ratatui` [`Color`], applying a [`ColorVariant`] tint.
