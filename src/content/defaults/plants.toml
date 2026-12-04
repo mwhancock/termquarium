@@ -1,0 +1,151 @@
+# Built-in plants. Custom plants go in
+# ~/.local/share/termquarium/content/plants/*.toml.
+#
+# `art.style` is either "segmented" (a swaying column that grows a segment at
+# a time) or "staged" (one sprite per growth stage).
+
+[[plant]]
+id = "vallisneria"
+name = "Vallisneria"
+description = "Long ribbon-like leaves that ripple in the current."
+spawn_weight = 3.0
+
+[plant.art]
+style = "segmented"
+sway = ['(', ')']
+color = "light_green"
+height = { min = 3, max = 22 }
+
+[plant.growth]
+growth_per_hour = 0.65
+spread_chance_per_hour = 0.03
+
+[plant.effects]
+waste_absorption_per_hour = 0.35
+algae_suppression = 0.15
+
+
+[[plant]]
+id = "anacharis"
+name = "Anacharis"
+description = "Fast-growing leafy stem plant that drinks up nitrates."
+spawn_weight = 1.5
+
+[plant.art]
+style = "segmented"
+sway = ['{', '}']
+tip = '*'
+color = "green"
+height = { min = 3, max = 24 }
+
+[plant.growth]
+growth_per_hour = 0.85
+spread_chance_per_hour = 0.04
+
+[plant.effects]
+waste_absorption_per_hour = 0.45
+algae_suppression = 0.2
+
+
+[[plant]]
+id = "amazon_sword"
+name = "Amazon Sword"
+description = "Broad rosette leaves that form dense cover for fry and shrimplets."
+placement = "rooted"
+spawn_weight = 2.0
+
+[plant.art]
+style = "staged"
+
+[[plant.art.stages]]
+frames = [['\|/']]
+anchor = { x = 1, y = 0 }
+color = "light_green"
+
+[[plant.art.stages]]
+frames = [
+  ['\ | /', ' \|/ '],
+  [' \|/ ', ' \|/ '],
+]
+frame_ticks = 18
+anchor = { x = 2, y = 1 }
+color = "green"
+
+[[plant.art.stages]]
+frames = [
+  [' \ | / ', '\ \|/ /', '  \|/  '],
+  ['  \|/  ', '\ \|/ /', '  \|/  '],
+]
+frame_ticks = 16
+anchor = { x = 3, y = 2 }
+color = "green"
+
+[plant.growth]
+growth_per_hour = 0.2
+spread_chance_per_hour = 0.02
+
+[plant.effects]
+waste_absorption_per_hour = 0.25
+algae_suppression = 0.12
+
+
+[[plant]]
+id = "java_fern"
+name = "Java Fern"
+description = "Slow-growing and nearly indestructible. Happy on rocks and wood."
+placement = "rooted"
+
+[plant.art]
+style = "staged"
+
+[[plant.art.stages]]
+frames = [['\|/']]
+anchor = { x = 1, y = 0 }
+color = "green"
+
+[[plant.art.stages]]
+frames = [
+  ['\ /', '\|/', ' | '],
+  [' \/', '\|/', ' | '],
+]
+frame_ticks = 15
+anchor = { x = 1, y = 2 }
+color = "green"
+
+[plant.growth]
+growth_per_hour = 0.08
+spread_chance_per_hour = 0.01
+
+[plant.effects]
+waste_absorption_per_hour = 0.15
+algae_suppression = 0.08
+
+
+[[plant]]
+id = "duckweed"
+name = "Duckweed"
+description = "Tiny floating leaves that spread fast and soak up waste."
+placement = "floating"
+spawn_weight = 0.5
+
+[plant.art]
+style = "staged"
+
+[[plant.art.stages]]
+frames = [['o.']]
+color = "light_green"
+
+[[plant.art.stages]]
+frames = [['.o.oO']]
+anchor = { x = 2, y = 0 }
+color = "light_green"
+
+[plant.growth]
+growth_per_hour = 0.3
+spread_chance_per_hour = 0.05
+lifespan_hours = 300.0
+
+[plant.effects]
+waste_absorption_per_hour = 0.4
+algae_suppression = 0.3
+edible = true

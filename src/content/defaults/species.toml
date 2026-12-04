@@ -1,0 +1,303 @@
+# Built-in species. Custom species go in
+# ~/.local/share/termquarium/content/species/*.toml using the same format;
+# a custom entry with the same `id` replaces the built-in one.
+#
+# Art faces right and uses TOML literal strings ('...') so backslashes are
+# taken as-is. A space in the art is transparent; a space in `mask` keeps
+# `color`.
+
+[[species]]
+id = "neon_tetra"
+name = "Neon Tetra"
+description = "A tiny, peaceful schooling fish with a glowing blue stripe."
+spawn_weight = 3.0
+max_population = 20
+
+[species.sprite]
+frames = [
+  [' _/\ ', '><=o>'],
+  [' _/\ ', '=<=o>'],
+]
+frame_ticks = 4
+anchor = { x = 2, y = 1 }
+color = "light_cyan"
+palette = { r = "red" }
+mask = ['     ', 'rr   ']
+
+[species.movement]
+style = "dart"
+speed = 4.0
+zones = ["upper", "middle"]
+
+[species.behavior]
+schooling = true
+
+[species.stats]
+lifespan_hours = 600.0
+maturity_hours = 48.0
+hunger_per_hour = 5.0
+waste_per_hour = 0.2
+temperature = { min = 21.0, max = 27.0 }
+min_water_quality = 50.0
+sickness_resistance = 0.4
+
+[species.breeding]
+chance_per_hour = 0.01
+brood_size = { min = 2, max = 6 }
+
+
+[[species]]
+id = "guppy"
+name = "Guppy"
+description = "Hardy, colourful and quick to breed."
+spawn_weight = 3.0
+
+[species.sprite]
+frames = [['}<o>'], ['{<o>']]
+frame_ticks = 3
+anchor = { x = 2, y = 0 }
+color = "yellow"
+palette = { t = "light_magenta" }
+mask = ['t   ']
+
+[species.movement]
+style = "swim"
+speed = 3.0
+zones = ["upper", "middle"]
+
+[species.stats]
+lifespan_hours = 500.0
+maturity_hours = 36.0
+hunger_per_hour = 5.0
+waste_per_hour = 0.3
+temperature = { min = 22.0, max = 28.0 }
+min_water_quality = 35.0
+sickness_resistance = 0.6
+
+[species.breeding]
+chance_per_hour = 0.05
+cooldown_hours = 24.0
+brood_size = { min = 2, max = 5 }
+
+
+[[species]]
+id = "angelfish"
+name = "Angelfish"
+description = "Tall and graceful. Will snack on fry and very small fish."
+diet = ["flakes", "pellets", "fish"]
+spawn_weight = 1.0
+max_population = 4
+
+[species.sprite]
+frames = [
+  ['  /|  ', '>< o >', '  \|  '],
+  ['  /|  ', '=< o >', '  \|  '],
+]
+frame_ticks = 6
+anchor = { x = 3, y = 1 }
+color = "white"
+palette = { s = "gray" }
+mask = ['  ss  ', '      ', '  ss  ']
+
+[species.movement]
+style = "glide"
+speed = 1.5
+zones = ["middle"]
+
+[species.behavior]
+predator = true
+hides = true
+
+[species.stats]
+lifespan_hours = 1500.0
+maturity_hours = 150.0
+hunger_per_hour = 3.0
+waste_per_hour = 0.8
+temperature = { min = 24.0, max = 29.0 }
+min_water_quality = 50.0
+sickness_resistance = 0.5
+
+[species.breeding]
+chance_per_hour = 0.005
+cooldown_hours = 120.0
+brood_size = { min = 1, max = 3 }
+
+
+[[species]]
+id = "corydoras_catfish"
+name = "Corydoras Catfish"
+description = "A friendly armoured bottom-dweller that snuffles through the sand."
+diet = ["pellets", "flakes", "waste"]
+spawn_weight = 2.0
+max_population = 8
+
+[species.sprite]
+frames = [
+  ['  /^\  ', '><__o~='],
+  ['  /^\  ', '=<__o-='],
+]
+frame_ticks = 5
+anchor = { x = 3, y = 1 }
+color = "gray"
+palette = { b = "light_yellow", s = "dark_gray" }
+mask = ['  sss  ', '   s bb']
+
+[species.movement]
+style = "swim"
+speed = 2.2
+zones = ["bottom", "lower"]
+
+[species.behavior]
+schooling = true
+
+[species.cleaning]
+algae_per_hour = 0.1
+waste_per_hour = 0.3
+
+[species.stats]
+lifespan_hours = 1200.0
+maturity_hours = 96.0
+hunger_per_hour = 3.5
+waste_per_hour = 0.4
+temperature = { min = 21.0, max = 27.0 }
+min_water_quality = 45.0
+sickness_resistance = 0.7
+
+[species.breeding]
+chance_per_hour = 0.008
+cooldown_hours = 72.0
+brood_size = { min = 2, max = 5 }
+
+
+[[species]]
+id = "nerite_snail"
+name = "Nerite Snail"
+description = "Slow, tireless algae grazer. Climbs the glass."
+class = "invertebrate"
+diet = ["algae", "waste"]
+spawn_weight = 1.5
+max_population = 6
+
+[species.sprite]
+frames = [['_@/'], ['_@|']]
+frame_ticks = 20
+anchor = { x = 1, y = 0 }
+color = "gray"
+palette = { s = "yellow" }
+mask = [' s ']
+
+[species.movement]
+style = "crawl"
+speed = 0.2
+zones = ["bottom"]
+
+[species.behavior]
+climbs_glass = true
+
+[species.cleaning]
+algae_per_hour = 0.6
+waste_per_hour = 0.1
+
+[species.stats]
+lifespan_hours = 2000.0
+maturity_hours = 200.0
+hunger_per_hour = 1.0
+waste_per_hour = 0.1
+temperature = { min = 20.0, max = 28.0 }
+min_water_quality = 30.0
+sickness_resistance = 0.9
+
+[species.breeding]
+# Nerites don't breed in fresh water.
+enabled = false
+chance_per_hour = 0.0
+brood_size = { min = 0, max = 0 }
+
+
+[[species]]
+id = "cherry_shrimp"
+name = "Cherry Shrimp"
+description = "A busy little scavenger that picks the tank clean of leftovers."
+class = "invertebrate"
+diet = ["algae", "waste", "flakes"]
+spawn_weight = 2.0
+max_population = 15
+
+[species.sprite]
+frames = [['~=>'], ['-=>']]
+frame_ticks = 5
+anchor = { x = 1, y = 0 }
+color = "light_red"
+
+[species.movement]
+style = "hover"
+speed = 1.0
+zones = ["bottom", "lower"]
+
+[species.behavior]
+scuttles = true
+hides = true
+
+[species.cleaning]
+algae_per_hour = 0.2
+waste_per_hour = 0.4
+
+[species.stats]
+lifespan_hours = 800.0
+maturity_hours = 80.0
+hunger_per_hour = 2.0
+waste_per_hour = 0.05
+temperature = { min = 18.0, max = 28.0 }
+min_water_quality = 55.0
+sickness_resistance = 0.7
+
+[species.breeding]
+chance_per_hour = 0.02
+brood_size = { min = 3, max = 8 }
+
+
+[[species]]
+id = "mystery_snail"
+name = "Mystery Snail"
+description = "A gentle giant that grazes algae off the glass and gravel."
+class = "invertebrate"
+diet = ["algae", "waste"]
+spawn_weight = 1.2
+max_population = 6
+
+[species.sprite]
+frames = [
+  [' .---. ', '( @  o)', ' `---^'],
+  [' .---. ', '( @   )', ' `---^'],
+]
+frame_ticks = 24
+anchor = { x = 3, y = 2 }
+color = "#b98a52"
+palette = { o = "light_yellow" }
+mask = ['       ', '     o ', '       ']
+
+[species.movement]
+style = "crawl"
+speed = 0.25
+zones = ["bottom"]
+
+[species.behavior]
+climbs_glass = true
+
+[species.cleaning]
+algae_per_hour = 0.8
+waste_per_hour = 0.15
+
+[species.stats]
+lifespan_hours = 1800.0
+maturity_hours = 180.0
+hunger_per_hour = 1.2
+waste_per_hour = 0.15
+temperature = { min = 20.0, max = 28.0 }
+min_water_quality = 35.0
+sickness_resistance = 0.9
+
+[species.breeding]
+chance_per_hour = 0.06
+cooldown_hours = 24.0
+brood_size = { min = 6, max = 14 }

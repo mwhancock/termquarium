@@ -1,0 +1,120 @@
+# Built-in decorations. Custom decorations go in
+# ~/.local/share/termquarium/content/decor/*.toml.
+#
+# `anchor` is the cell that sits on the decoration's position; for things on
+# the substrate that is usually the bottom row. `points` are named cells used
+# by the simulation: "bubbles", "plant" and "shelter".
+
+[[decor]]
+id = "castle"
+name = "Castle"
+description = "A classic. Fish like to hide in the doorway."
+
+[decor.sprite]
+frames = [
+  [' |>  ', ' ^^^^ ', '|[][]|', '| __ |', '|_||_|'],
+  [' |-  ', ' ^^^^ ', '|[][]|', '| __ |', '|_||_|'],
+]
+frame_ticks = 10
+anchor = { x = 3, y = 4 }
+color = "gray"
+palette = { f = "red" }
+mask = ['  f   ', '      ', '      ', '      ', '      ']
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+max_count = 1
+
+[[decor.points]]
+name = "shelter"
+x = 3
+y = 4
+
+[decor.stats]
+shelter_capacity = 2
+algae_buildup_per_hour = 0.3
+
+
+[[decor]]
+id = "treasure_chest"
+name = "Treasure Chest"
+description = "Creaks open now and then to let out a stream of bubbles."
+
+[decor.sprite]
+frames = [
+  ['.____.', '|_$$_|'],
+  ['._/\_.', '|_$$_|'],
+]
+frame_ticks = 30
+anchor = { x = 3, y = 1 }
+color = "#8b5a2b"
+palette = { g = "light_yellow" }
+mask = ['      ', '  gg  ']
+
+[decor.placement]
+zone = "bottom"
+layer = "foreground"
+
+[[decor.points]]
+name = "bubbles"
+x = 3
+y = 0
+
+[decor.stats]
+bubbles_per_minute = 6.0
+algae_buildup_per_hour = 0.2
+
+
+[[decor]]
+id = "air_stone"
+name = "Air Stone"
+description = "Keeps the water moving and oxygenated."
+
+[decor.sprite]
+frames = [['=@=']]
+anchor = { x = 1, y = 0 }
+color = "dark_gray"
+mirror = false
+
+[decor.placement]
+zone = "bottom"
+layer = "foreground"
+
+[[decor.points]]
+name = "bubbles"
+x = 1
+y = 0
+
+[decor.stats]
+bubbles_per_minute = 60.0
+water_quality_per_hour = 0.5
+
+
+[[decor]]
+id = "rock"
+name = "Rock"
+description = "A smooth river stone. Algae loves it; so does java fern."
+
+[decor.sprite]
+frames = [['  __  ', ' /  \_', '/____\']]
+anchor = { x = 2, y = 2 }
+color = "gray"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "plant"
+x = 2
+y = 0
+
+[[decor.points]]
+name = "shelter"
+x = 3
+y = 2
+
+[decor.stats]
+shelter_capacity = 1
+algae_buildup_per_hour = 0.5

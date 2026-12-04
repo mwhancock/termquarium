@@ -1,0 +1,303 @@
+//! Semantic checks that serde can't express: non-empty art, ranges in order,
+//! anchors inside the sprite, and so on.
+//!
+//! Each check names the offending field so the message can be acted on
+//! without reading the loader.
+
+use super::schema::{
+    AnchorPoint, Bounds, DecorationDef, FishSpeciesDef, PlantArt, PlantSpeciesDef, Sprite,
+};
+
+/// Content that can check itself after deserializing.
+pub trait Validate {
+    /// Every problem found; empty when the definition is usable.
+    fn problems(&self) -> Vec<String>;
+}
+
+#[derive(Default)]
+struct Checker {
+    problems: Vec<String>,
+}
+
+impl Checker {
+    fn fail(&mut self, msg: impl Into<String>) {
+        self.problems.push(msg.into());
+    }
+
+    fn id(&mut self, id: &str) {
+        if id.is_empty() {
+            self.fail("`id` must not be empty");
+        } else if !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        {
+            self.fail(format!(
+                "`id` \"{id}\" may only contain a-z, 0-9, `_` and `-`"
+            ));
+        }
+    }
+
+    fn name(&mut self, name: &str) {
+        if name.trim().is_empty() {
+            self.fail("`name` must not be empty");
+        }
+    }
+
+    /// A finite value `>= 0`.
+    fn non_negative(&mut self, field: &str, v: f32) {
+        if !v.is_finite() || v < 0.0 {
+            self.fail(format!("`{field}` must be a finite number >= 0 (got {v})"));
+        }
+    }
+
+    /// A finite value `> 0`.
+    fn positive(&mut self, field: &str, v: f32) {
+        if !v.is_finite() || v <= 0.0 {
+            self.fail(format!("`{field}` must be a finite number > 0 (got {v})"));
+        }
+    }
+
+    /// A finite value in `0.0..=1.0`.
+    fn fraction(&mut self, field: &str, v: f32) {
+        if !(0.0..=1.0).contains(&v) {
+            self.fail(format!("`{field}` must be between 0 and 1 (got {v})"));
+        }
+    }
+
+    fn percent(&mut self, field: &str, v: f32) {
+        if !(0.0..=100.0).contains(&v) {
+            self.fail(format!("`{field}` must be between 0 and 100 (got {v})"));
+        }
+    }
+
+    fn finite(&mut self, field: &str, v: f32) {
+        if !v.is_finite() {
+            self.fail(format!("`{field}` must be a finite number (got {v})"));
+        }
+    }
+
+    fn temperature(&mut self, field: &str, b: &Bounds<f32>) {
+        if !b.min.is_finite() || !b.max.is_finite() || b.min > b.max {
+            self.fail(format!(
+                "`{field}` must have finite min <= max (got {}..={})",
+                b.min, b.max
+            ));
+        }
+    }
+
+    fn ordered<T: PartialOrd + std::fmt::Display>(&mut self, field: &str, b: &Bounds<T>) {
+        if b.min > b.max {
+            self.fail(format!(
+                "`{field}.min` ({}) must not exceed `{field}.max` ({})",
+                b.min, b.max
+            ));
+        }
+    }
+
+    fn glyph(&mut self, field: &str, c: char) {
+        if c.is_control() {
+            self.fail(format!(
+                "`{field}` contains control character {c:?}; use spaces, not tabs"
+            ));
+        }
+    }
+
+    fn sprite(&mut self, field: &str, sprite: &Sprite) {
+        if sprite.frames.is_empty() {
+            self.fail(format!("`{field}.frames` must contain at least one frame"));
+            return;
+        }
+        let height = sprite.height();
+        for (i, frame) in sprite.frames.iter().enumerate() {
+            if frame.is_empty() {
+                self.fail(format!(
+                    "`{field}.frames[{i}]` must contain at least one line"
+                ));
+            } else if frame.len() != height {
+                self.fail(format!(
+                    "`{field}.frames[{i}]` is {} line(s) tall but frame 0 is {height}; all frames must be the same height",
+                    frame.len()
+                ));
+            }
+            if let Some(c) = frame
+                .iter()
+                .flat_map(|l| l.chars())
+                .find(|c| c.is_control())
+            {
+                self.fail(format!(
+                    "`{field}.frames[{i}]` contains control character {c:?}; use spaces, not tabs"
+                ));
+            }
+        }
+        if sprite.frames.iter().flatten().all(|l| l.trim().is_empty()) {
+            self.fail(format!("`{field}.frames` are entirely blank"));
+        }
+        if sprite.frame_ticks == 0 {
+            self.fail(format!("`{field}.frame_ticks` must be at least 1"));
+        }
+
+        let width = sprite.width();
+        let a = sprite.anchor;
+        if usize::from(a.x) >= width || usize::from(a.y) >= height {
+            self.fail(format!(
+                "`{field}.anchor` ({}, {}) is outside the {width}x{height} sprite",
+                a.x, a.y
+            ));
+        }
+
+        for key in sprite.palette.keys() {
+            if key.chars().count() != 1 || key == " " {
+                self.fail(format!(
+                    "`{field}.palette` key \"{key}\" must be a single non-space character"
+                ));
+            }
+        }
+        if !sprite.mask.is_empty() {
+            if sprite.mask.len() != height {
+                self.fail(format!(
+                    "`{field}.mask` has {} line(s) but the frames are {height} tall",
+                    sprite.mask.len()
+                ));
+            }
+            let mut missing: Vec<char> = sprite
+                .mask
+                .iter()
+                .flat_map(|l| l.chars())
+                .filter(|&c| c != ' ' && !sprite.palette.contains_key(&c.to_string()))
+                .collect();
+            missing.sort_unstable();
+            missing.dedup();
+            if !missing.is_empty() {
+                let list: Vec<String> = missing.iter().map(|c| format!("'{c}'")).collect();
+                self.fail(format!(
+                    "`{field}.mask` uses {} with no entry in `{field}.palette`",
+                    list.join(", ")
+                ));
+            }
+        }
+    }
+
+    fn points(&mut self, points: &[AnchorPoint], sprite: &Sprite) {
+        let (w, h) = (sprite.width(), sprite.height());
+        for p in points {
+            if p.name.trim().is_empty() {
+                self.fail("`points` entries need a `name`");
+            }
+            if usize::from(p.x) >= w || usize::from(p.y) >= h {
+                self.fail(format!(
+                    "point \"{}\" ({}, {}) is outside the {w}x{h} sprite",
+                    p.name, p.x, p.y
+                ));
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<String> {
+        self.problems
+    }
+}
+
+impl Validate for FishSpeciesDef {
+    fn problems(&self) -> Vec<String> {
+        let mut c = Checker::default();
+        c.id(&self.id);
+        c.name(&self.name);
+        c.sprite("sprite", &self.sprite);
+        c.non_negative("movement.speed", self.movement.speed);
+        if self.diet.is_empty() {
+            c.fail("`diet` must list at least one food");
+        }
+        c.non_negative("cleaning.algae_per_hour", self.cleaning.algae_per_hour);
+        c.non_negative("cleaning.waste_per_hour", self.cleaning.waste_per_hour);
+
+        let s = &self.stats;
+        c.positive("stats.lifespan_hours", s.lifespan_hours);
+        c.non_negative("stats.maturity_hours", s.maturity_hours);
+        if s.maturity_hours >= s.lifespan_hours {
+            c.fail(format!(
+                "`stats.maturity_hours` ({}) must be less than `stats.lifespan_hours` ({})",
+                s.maturity_hours, s.lifespan_hours
+            ));
+        }
+        c.non_negative("stats.hunger_per_hour", s.hunger_per_hour);
+        c.non_negative("stats.waste_per_hour", s.waste_per_hour);
+        c.temperature("stats.temperature", &s.temperature);
+        c.percent("stats.min_water_quality", s.min_water_quality);
+        c.fraction("stats.sickness_resistance", s.sickness_resistance);
+
+        let b = &self.breeding;
+        c.fraction("breeding.chance_per_hour", b.chance_per_hour);
+        c.non_negative("breeding.cooldown_hours", b.cooldown_hours);
+        c.ordered("breeding.brood_size", &b.brood_size);
+        if b.enabled && b.brood_size.max == 0 {
+            c.fail("`breeding.brood_size.max` must be at least 1 when breeding is enabled");
+        }
+
+        c.non_negative("spawn_weight", self.spawn_weight);
+        c.finish()
+    }
+}
+
+impl Validate for PlantSpeciesDef {
+    fn problems(&self) -> Vec<String> {
+        let mut c = Checker::default();
+        c.id(&self.id);
+        c.name(&self.name);
+        match &self.art {
+            PlantArt::Segmented(art) => {
+                if art.sway.is_empty() {
+                    c.fail("`art.sway` must list at least one glyph");
+                }
+                for &g in art.sway.iter().chain(&art.tip) {
+                    c.glyph("art.sway", g);
+                }
+                c.ordered("art.height", &art.height);
+                if art.height.max == 0 {
+                    c.fail("`art.height.max` must be at least 1");
+                }
+            }
+            PlantArt::Staged(art) => {
+                if art.stages.is_empty() {
+                    c.fail("`art.stages` must contain at least one stage");
+                }
+                for (i, stage) in art.stages.iter().enumerate() {
+                    c.sprite(&format!("art.stages[{i}]"), stage);
+                }
+            }
+        }
+        let g = &self.growth;
+        c.non_negative("growth.growth_per_hour", g.growth_per_hour);
+        c.fraction("growth.spread_chance_per_hour", g.spread_chance_per_hour);
+        if let Some(l) = g.lifespan_hours {
+            c.positive("growth.lifespan_hours", l);
+        }
+        c.temperature("growth.temperature", &g.temperature);
+        c.non_negative(
+            "effects.waste_absorption_per_hour",
+            self.effects.waste_absorption_per_hour,
+        );
+        c.fraction("effects.algae_suppression", self.effects.algae_suppression);
+        c.non_negative("spawn_weight", self.spawn_weight);
+        c.finish()
+    }
+}
+
+impl Validate for DecorationDef {
+    fn problems(&self) -> Vec<String> {
+        let mut c = Checker::default();
+        c.id(&self.id);
+        c.name(&self.name);
+        c.sprite("sprite", &self.sprite);
+        c.points(&self.points, &self.sprite);
+        let s = &self.stats;
+        c.non_negative("stats.bubbles_per_minute", s.bubbles_per_minute);
+        if s.bubbles_per_minute > 0.0 && !self.points.iter().any(|p| p.name == "bubbles") {
+            c.fail(
+                "`stats.bubbles_per_minute` is set but there is no point named \"bubbles\" to emit them from",
+            );
+        }
+        c.non_negative("stats.algae_buildup_per_hour", s.algae_buildup_per_hour);
+        c.finite("stats.water_quality_per_hour", s.water_quality_per_hour);
+        c.finish()
+    }
+}
