@@ -215,8 +215,8 @@ impl World {
             let Some(def) = self.registry.decor.get(&placed.decor_id) else {
                 return false;
             };
-            let provides_shelter = def.stats.shelter_capacity > 0
-                || def.points.iter().any(|p| p.name == "shelter");
+            let provides_shelter =
+                def.stats.shelter_capacity > 0 || def.points.iter().any(|p| p.name == "shelter");
             if !provides_shelter {
                 return false;
             }
@@ -325,6 +325,7 @@ impl World {
     }
 
     /// Whether the tank currently has at least one valid egg-laying surface.
+    #[cfg(test)]
     pub fn has_egg_laying_surface(&self) -> bool {
         !self.egg_laying_surfaces().is_empty()
     }
@@ -369,10 +370,7 @@ impl World {
         }
 
         if hours > 0.0 {
-            // Natural buffering pulls pH gently toward 7.0; driftwood tannins
-            // shift the equilibrium softly acidic (~6.4-6.6 per branch).
-            let buffer_pull = (PH_NEUTRAL - self.ph) * PH_BUFFER_RATE_PER_HOUR;
-            self.ph = (self.ph + (buffer_pull + ph_delta_per_hour) * hours).clamp(PH_MIN, PH_MAX);
+            self.drift_ph(ph_delta_per_hour, hours);
 
             if wq_delta_per_hour != 0.0 {
                 self.water_quality =
@@ -389,9 +387,24 @@ impl World {
         }
     }
 
-    /// Buy a hardscape/decoration item from the shop and place it in an open
-    /// column on the tank floor.
-    pub fn buy_decoration(&mut self, decor_id: &str) -> Result<(), String> {
+    /// Natural buffering pulls pH gently toward 7.0; driftwood tannins
+    /// (`tannin_per_hour`, summed over the hardscape) shift the equilibrium
+    /// softly acidic (~6.4-6.6 per branch). Solved exactly rather than
+    /// stepped, so an hours-long catch-up step settles instead of overshooting.
+    pub(super) fn drift_ph(&mut self, tannin_per_hour: f32, hours: f32) {
+        if !hours.is_finite() || hours <= 0.0 || !tannin_per_hour.is_finite() {
+            return;
+        }
+        let equilibrium = PH_NEUTRAL + tannin_per_hour / PH_BUFFER_RATE_PER_HOUR;
+        let ph = equilibrium + (self.ph - equilibrium) * (-PH_BUFFER_RATE_PER_HOUR * hours).exp();
+        if ph.is_finite() {
+            self.ph = ph.clamp(PH_MIN, PH_MAX);
+        }
+    }
+
+    /// Buy a hardscape/decoration item (free when `charge` is off) and place
+    /// it in an open column on the tank floor.
+    pub fn acquire_decoration(&mut self, decor_id: &str, charge: bool) -> Result<(), String> {
         let (price, name, max_count, sprite_w) = match self.registry.decor.get(decor_id) {
             Some(def) => (
                 decor_price(def),
@@ -401,7 +414,7 @@ impl World {
             ),
             None => return Err(format!("unknown decoration `{decor_id}`")),
         };
-        if self.tank_points + f64::EPSILON < f64::from(price) {
+        if charge && self.tank_points + f64::EPSILON < f64::from(price) {
             let msg = format!("need {price} TP for {name}");
             self.notify(msg.clone());
             return Err(msg);
@@ -440,8 +453,12 @@ impl World {
             self.notify(msg.clone());
             return Err(msg);
         }
-        self.tank_points -= f64::from(price);
-        self.notify(format!("Placed {name} for {price} TP"));
+        if charge {
+            self.tank_points -= f64::from(price);
+            self.notify(format!("Placed {name} for {price} TP"));
+        } else {
+            self.notify(format!("Placed {name} (free build)"));
+        }
         Ok(())
     }
 }
@@ -471,7 +488,10 @@ mod tests {
         );
         let lowered = world.ph;
         world.water_change();
-        assert!(world.ph > lowered, "water change should nudge pH toward 7.0");
+        assert!(
+            world.ph > lowered,
+            "water change should nudge pH toward 7.0"
+        );
     }
 
     #[test]

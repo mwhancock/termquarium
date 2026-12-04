@@ -93,8 +93,9 @@ impl Plant {
     /// Active stage index for a `PlantArt::Staged` species.
     pub fn stage_index(&self, def: &PlantSpeciesDef) -> usize {
         match &def.art {
-            PlantArt::Staged(art) => (self.growth.floor().max(0.0) as usize)
-                .min(art.stages.len().saturating_sub(1)),
+            PlantArt::Staged(art) => {
+                (self.growth.floor().max(0.0) as usize).min(art.stages.len().saturating_sub(1))
+            }
             PlantArt::Segmented(_) => 0,
         }
     }
@@ -146,7 +147,11 @@ impl Plant {
     }
 
     /// Bounding box `(left_x, right_x, top_y, bottom_y)` in tank water cells.
-    pub fn footprint(&self, def: &PlantSpeciesDef, water_rows: u16) -> Option<(u16, u16, u16, u16)> {
+    pub fn footprint(
+        &self,
+        def: &PlantSpeciesDef,
+        water_rows: u16,
+    ) -> Option<(u16, u16, u16, u16)> {
         if water_rows == 0 {
             return None;
         }
@@ -226,8 +231,7 @@ impl Plant {
 pub fn plant_price(def: &PlantSpeciesDef) -> u32 {
     let rarity = 1.0 / def.spawn_weight.max(0.1);
     let base = 8.0;
-    let utility =
-        1.0 + def.effects.waste_absorption_per_hour * 1.5 + def.effects.algae_suppression;
+    let utility = 1.0 + def.effects.waste_absorption_per_hour * 1.5 + def.effects.algae_suppression;
     ((base * rarity.sqrt() * utility).round() as u32).clamp(5, 250)
 }
 
@@ -371,11 +375,10 @@ impl World {
     fn column_occupied(&self, x: u16, placement: PlantPlacement) -> bool {
         self.plants.iter().any(|p| {
             p.home_x == x
-                && self
-                    .registry
-                    .plants
-                    .get(&p.species_id)
-                    .is_some_and(|d| (d.placement == PlantPlacement::Floating) == (placement == PlantPlacement::Floating))
+                && self.registry.plants.get(&p.species_id).is_some_and(|d| {
+                    (d.placement == PlantPlacement::Floating)
+                        == (placement == PlantPlacement::Floating)
+                })
         })
     }
 
@@ -424,8 +427,8 @@ impl World {
                 continue;
             }
 
-            let temp_ok = self.temperature >= def.growth.temperature.min
-                && self.temperature <= def.growth.temperature.max;
+            let temp_ok = self.temperature_c >= def.growth.temperature.min
+                && self.temperature_c <= def.growth.temperature.max;
             let temp_factor = if temp_ok { 1.0 } else { 0.35 };
 
             // Waste & nitrate absorption slows down water quality decay.
@@ -438,11 +441,8 @@ impl World {
             // Grow taller / advance stage.
             let max_g = max_growth(def);
             if plant.growth < max_g && def.growth.growth_per_hour > 0.0 {
-                let delta = def.growth.growth_per_hour
-                    * nutrient_bonus
-                    * temp_factor
-                    * light
-                    * hours;
+                let delta =
+                    def.growth.growth_per_hour * nutrient_bonus * temp_factor * light * hours;
                 plant.growth = (plant.growth + delta).min(max_g);
             }
 
@@ -486,9 +486,11 @@ impl World {
 
         // Dissolve settled waste near absorbing roots.
         for col in waste_absorbed_columns {
-            if let Some(idx) = self.waste.iter().position(|w| {
-                w.settled_secs.is_some() && (w.x - f32::from(col)).abs() <= 2.5
-            }) {
+            if let Some(idx) = self
+                .waste
+                .iter()
+                .position(|w| w.settled_secs.is_some() && (w.x - f32::from(col)).abs() <= 2.5)
+            {
                 self.waste.swap_remove(idx);
             }
         }
@@ -542,9 +544,9 @@ impl World {
         if def.effects.shelters_fry {
             return true;
         }
-        let in_cluster = self.visible_plants().any(|other| {
-            other.id != plant.id && other.x.abs_diff(plant.x) <= CLUSTER_RADIUS
-        });
+        let in_cluster = self
+            .visible_plants()
+            .any(|other| other.id != plant.id && other.x.abs_diff(plant.x) <= CLUSTER_RADIUS);
         if in_cluster {
             return true;
         }
@@ -872,13 +874,14 @@ impl World {
         result
     }
 
-    /// Buy a plant cutting from the shop and plant it in an open spot.
-    pub fn buy_plant(&mut self, plant_id: &str) -> Result<(), String> {
+    /// Buy a plant cutting (free when `charge` is off) and plant it in an
+    /// open spot.
+    pub fn acquire_plant(&mut self, plant_id: &str, charge: bool) -> Result<(), String> {
         let (price, name, placement) = match self.registry.plants.get(plant_id) {
             Some(def) => (plant_price(def), def.name.clone(), def.placement),
             None => return Err(format!("unknown plant `{plant_id}`")),
         };
-        if self.tank_points + f64::EPSILON < f64::from(price) {
+        if charge && self.tank_points + f64::EPSILON < f64::from(price) {
             let msg = format!("need {price} TP for a {name} cutting");
             self.notify(msg.clone());
             return Err(msg);
@@ -898,8 +901,12 @@ impl World {
         }
         let x = open[self.rng.random_range(0..open.len())];
         self.plant_at(plant_id, x, None);
-        self.tank_points -= f64::from(price);
-        self.notify(format!("Planted a {name} cutting for {price} TP"));
+        if charge {
+            self.tank_points -= f64::from(price);
+            self.notify(format!("Planted a {name} cutting for {price} TP"));
+        } else {
+            self.notify(format!("Planted a {name} cutting (free build)"));
+        }
         Ok(())
     }
 }
@@ -1036,14 +1043,14 @@ mod tests {
 
         assert_eq!(
             world.inspect(CreatureRef::Fish(fry_id)).unwrap().status,
-            Status::Hidden
+            Status::Hiding
         );
         assert_eq!(
             world
                 .inspect(CreatureRef::Invertebrate(shrimplet_id))
                 .unwrap()
                 .status,
-            Status::Hidden
+            Status::Hiding
         );
 
         world.update_predation(0.1);
