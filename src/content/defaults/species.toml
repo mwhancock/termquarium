@@ -5,6 +5,31 @@
 # Art faces right and uses TOML literal strings ('...') so backslashes are
 # taken as-is. A space in the art is transparent; a space in `mask` keeps
 # `color`.
+#
+# Behaviour is built from composable trait tables; the simulation never
+# special-cases a species id. Every table and key is optional except `id`,
+# `name` and `[species.sprite]`.
+#
+#   [species.movement]      locomotion_style, speed, preferred_zones,
+#                           activity_cycle, bottom_sifter, perch_on_hardscape,
+#                           surface_air_gulper, air_gulp_interval_ticks,
+#                           shyness, stress_glass_surf_threshold
+#   [species.social]        social_mode, school_radius, min_comfort_group_size,
+#                           territorial_aggression, fin_nipper, long_finned
+#   [species.diet_profile]  staple_foods, supplemental_foods, tolerated_foods,
+#                           grazes_tank_algae, scavenges_detritus
+#   [species.predation]     size_class, predation_style,
+#                           predation_hunger_threshold, predation_radius
+#   [species.breeding]      reproduction_mode, requires_pair_bond,
+#                           parental_care, inexperienced_clutch_eat_chance,
+#                           brood_size, chance_per_hour, cooldown_hours
+#
+# Foods are `flakes`, `micro_pellets` (both dropped with key 1),
+# `sinking_wafers` (2), `bloodworms` (3), `algae_wafers` (4) and
+# `biofilm_algae` (grazed off the glass and rocks). Fish fed their staples
+# plus the odd supplement stay colourful and fertile; fish fed only
+# tolerated food lose condition. `stats.temperature` and `stats.ph` are the
+# preferred ranges: outside them a creature grows stressed.
 
 [[species]]
 id = "neon_tetra"
@@ -25,25 +50,50 @@ palette = { r = "red" }
 mask = ['     ', 'rr   ']
 
 [species.movement]
-style = "dart"
+locomotion_style = "dart_and_hover"
 speed = 4.0
-zones = ["upper", "middle"]
+preferred_zones = ["upper", "middle"]
+activity_cycle = "diurnal"
+# Bolts for plants or driftwood when startled, or when big fish are about
+# and its school is small.
+shyness = 0.8
 
-[species.behavior]
-schooling = true
+[species.social]
+# A tight school that matches heading. Fewer than five of them and they
+# feel exposed. A dash of aggression shows as the odd harmless sparring chase.
+social_mode = "tight_school"
+school_radius = 9.0
+min_comfort_group_size = 5
+territorial_aggression = 0.1
 
 [species.stats]
 lifespan_hours = 600.0
 maturity_hours = 48.0
 hunger_per_hour = 5.0
 waste_per_hour = 0.2
-temperature = { min = 21.0, max = 27.0 }
+# Slightly acidic, soft water.
+temperature = { min = 22.0, max = 26.0 }
+ph = { min = 6.0, max = 7.0 }
 min_water_quality = 50.0
 sickness_resistance = 0.4
 
+[species.diet_profile]
+staple_foods = ["flakes", "micro_pellets"]
+supplemental_foods = ["bloodworms"]
+tolerated_foods = ["sinking_wafers", "algae_wafers"]
+
+[species.predation]
+size_class = "tiny"
+predation_style = "opportunistic_fry"
+predation_hunger_threshold = 70.0
+predation_radius = 10.0
+
 [species.breeding]
+# Scatters eggs among the plants and leaves them to it.
+reproduction_mode = "egg_scatterer"
+parental_care = "none"
+brood_size = [2, 4]
 chance_per_hour = 0.01
-brood_size = { min = 2, max = 6 }
 
 
 [[species]]
@@ -61,9 +111,16 @@ palette = { t = "light_magenta" }
 mask = ['t   ']
 
 [species.movement]
-style = "swim"
+locomotion_style = "cruise"
 speed = 3.0
-zones = ["upper", "middle"]
+preferred_zones = ["upper", "middle"]
+activity_cycle = "diurnal"
+
+[species.social]
+social_mode = "loose_group"
+school_radius = 12.0
+# Those trailing tails are a magnet for fin-nippers.
+long_finned = true
 
 [species.stats]
 lifespan_hours = 500.0
@@ -71,20 +128,32 @@ maturity_hours = 36.0
 hunger_per_hour = 5.0
 waste_per_hour = 0.3
 temperature = { min = 22.0, max = 28.0 }
+ph = { min = 6.8, max = 8.0 }
 min_water_quality = 35.0
 sickness_resistance = 0.6
 
+[species.diet_profile]
+staple_foods = ["flakes", "micro_pellets"]
+supplemental_foods = ["bloodworms", "algae_wafers"]
+tolerated_foods = ["sinking_wafers"]
+
+[species.predation]
+size_class = "small"
+predation_style = "opportunistic_fry"
+predation_hunger_threshold = 70.0
+predation_radius = 7.0
+
 [species.breeding]
+reproduction_mode = "livebearer"
+brood_size = [2, 4]
 chance_per_hour = 0.05
 cooldown_hours = 24.0
-brood_size = { min = 2, max = 5 }
 
 
 [[species]]
 id = "angelfish"
 name = "Angelfish"
 description = "Tall and graceful. Will snack on fry and very small fish."
-diet = ["flakes", "pellets", "fish"]
 spawn_weight = 1.0
 max_population = 4
 
@@ -100,35 +169,60 @@ palette = { s = "gray" }
 mask = ['  ss  ', '      ', '  ss  ']
 
 [species.movement]
-style = "glide"
+locomotion_style = "glide"
 speed = 1.5
-zones = ["middle"]
+preferred_zones = ["middle"]
+activity_cycle = "diurnal"
+# Retreats to caves and driftwood when the water turns bad.
+shyness = 0.3
 
-[species.behavior]
-predator = true
-hides = true
+[species.social]
+# Loose groups when peaceful; defends its nest fiercely when breeding.
+social_mode = "loose_group"
+school_radius = 12.0
+territorial_aggression = 0.35
+long_finned = true
 
 [species.stats]
 lifespan_hours = 1500.0
 maturity_hours = 150.0
 hunger_per_hour = 3.0
 waste_per_hour = 0.8
-temperature = { min = 24.0, max = 29.0 }
+# Likes it warm.
+temperature = { min = 25.0, max = 28.0 }
+ph = { min = 6.5, max = 7.4 }
 min_water_quality = 50.0
 sickness_resistance = 0.5
 
+[species.diet_profile]
+staple_foods = ["flakes", "micro_pellets"]
+supplemental_foods = ["bloodworms", "algae_wafers"]
+tolerated_foods = ["sinking_wafers"]
+
+[species.predation]
+# Stalks and ambushes exposed fry, baby snails and shrimplets when even a
+# little hungry, and adult neons when properly hungry.
+size_class = "medium"
+predation_style = "ambush_piscivore"
+predation_hunger_threshold = 40.0
+predation_radius = 20.0
+
 [species.breeding]
+# Pairs bond for life, spawn on a broad leaf or slate, fan and guard the
+# clutch and then the fry. Stressed first-time parents often eat the eggs.
+reproduction_mode = "broad_leaf_or_slate_spawner"
+requires_pair_bond = true
+parental_care = "guard_eggs_and_fry"
+inexperienced_clutch_eat_chance = 0.35
+brood_size = [2, 4]
 chance_per_hour = 0.005
 cooldown_hours = 120.0
-brood_size = { min = 1, max = 3 }
-needs_egg_surface = true
 
 
 [[species]]
 id = "corydoras_catfish"
 name = "Corydoras Catfish"
 description = "A friendly armoured bottom-dweller that snuffles through the sand."
-diet = ["pellets", "flakes", "waste"]
 spawn_weight = 2.0
 max_population = 8
 
@@ -144,12 +238,25 @@ palette = { b = "light_yellow", s = "dark_gray" }
 mask = ['  sss  ', '   s bb']
 
 [species.movement]
-style = "swim"
+locomotion_style = "cruise"
 speed = 2.2
-zones = ["bottom", "lower"]
+preferred_zones = ["bottom", "lower"]
+# Busiest at dawn and dusk; rests more through the day.
+activity_cycle = "crepuscular"
+# Sifts the substrate and rests on rocks and low leaves; darts up for air
+# (more often in poor, oxygen-starved water) and glass-surfs when shocked
+# by sudden changes or badly stressed.
+bottom_sifter = true
+perch_on_hardscape = true
+surface_air_gulper = true
+air_gulp_interval_ticks = 30000
+shyness = 0.2
+stress_glass_surf_threshold = 55.0
 
-[species.behavior]
-schooling = true
+[species.social]
+social_mode = "loose_group"
+school_radius = 15.0
+min_comfort_group_size = 3
 
 [species.cleaning]
 algae_per_hour = 0.1
@@ -160,14 +267,31 @@ lifespan_hours = 1200.0
 maturity_hours = 96.0
 hunger_per_hour = 3.5
 waste_per_hour = 0.4
-temperature = { min = 21.0, max = 27.0 }
+# Mild temperatures; snuffling through the gravel makes it extra
+# sensitive to ammonia and to waste fouling the substrate.
+temperature = { min = 22.0, max = 25.0 }
+ph = { min = 6.5, max = 7.5 }
+ammonia_sensitivity = 2.0
 min_water_quality = 45.0
 sickness_resistance = 0.7
 
+[species.diet_profile]
+staple_foods = ["sinking_wafers"]
+supplemental_foods = ["bloodworms"]
+tolerated_foods = ["flakes", "micro_pellets", "algae_wafers"]
+
+[species.predation]
+size_class = "small"
+predation_style = "opportunistic_fry"
+predation_hunger_threshold = 70.0
+predation_radius = 8.0
+
 [species.breeding]
+reproduction_mode = "egg_scatterer"
+parental_care = "none"
+brood_size = [2, 4]
 chance_per_hour = 0.008
 cooldown_hours = 72.0
-brood_size = { min = 2, max = 5 }
 
 
 [[species]]
@@ -175,7 +299,6 @@ id = "nerite_snail"
 name = "Nerite Snail"
 description = "Slow, tireless algae grazer. Climbs the glass."
 class = "invertebrate"
-diet = ["algae", "waste"]
 spawn_weight = 1.5
 max_population = 6
 
@@ -188,12 +311,10 @@ palette = { s = "yellow" }
 mask = [' s ']
 
 [species.movement]
-style = "crawl"
+locomotion_style = "wall_and_surface_cling"
 speed = 0.2
-zones = ["bottom"]
-
-[species.behavior]
-climbs_glass = true
+preferred_zones = ["bottom", "glass_wall"]
+activity_cycle = "cathemeral"
 
 [species.cleaning]
 algae_per_hour = 0.6
@@ -205,14 +326,23 @@ maturity_hours = 200.0
 hunger_per_hour = 1.0
 waste_per_hour = 0.1
 temperature = { min = 20.0, max = 28.0 }
+ph = { min = 6.5, max = 8.2 }
 min_water_quality = 30.0
 sickness_resistance = 0.9
 
+[species.diet_profile]
+staple_foods = ["biofilm_algae", "algae_wafers", "sinking_wafers"]
+grazes_tank_algae = true
+
+[species.predation]
+size_class = "small"
+predation_style = "none"
+
 [species.breeding]
 # Nerites don't breed in fresh water.
-enabled = false
+reproduction_mode = "none"
+brood_size = [0, 0]
 chance_per_hour = 0.0
-brood_size = { min = 0, max = 0 }
 
 
 [[species]]
@@ -220,7 +350,6 @@ id = "cherry_shrimp"
 name = "Cherry Shrimp"
 description = "A busy little scavenger that picks the tank clean of leftovers."
 class = "invertebrate"
-diet = ["algae", "waste", "flakes"]
 spawn_weight = 2.0
 max_population = 15
 
@@ -231,13 +360,12 @@ anchor = { x = 1, y = 0 }
 color = "light_red"
 
 [species.movement]
-style = "hover"
+# Scuttles along the floor in short bursts, with the odd hop.
+locomotion_style = "bottom_hop"
 speed = 1.0
-zones = ["bottom", "lower"]
-
-[species.behavior]
-scuttles = true
-hides = true
+preferred_zones = ["bottom", "lower"]
+activity_cycle = "cathemeral"
+shyness = 0.5
 
 [species.cleaning]
 algae_per_hour = 0.2
@@ -249,12 +377,27 @@ maturity_hours = 80.0
 hunger_per_hour = 2.0
 waste_per_hour = 0.05
 temperature = { min = 18.0, max = 28.0 }
+ph = { min = 6.2, max = 8.0 }
+ammonia_sensitivity = 1.5
 min_water_quality = 55.0
 sickness_resistance = 0.7
 
+[species.diet_profile]
+staple_foods = ["sinking_wafers", "algae_wafers"]
+supplemental_foods = ["bloodworms", "biofilm_algae"]
+tolerated_foods = ["flakes", "micro_pellets"]
+grazes_tank_algae = true
+scavenges_detritus = true
+
+[species.predation]
+size_class = "tiny"
+predation_style = "none"
+
 [species.breeding]
+# Females carry their eggs ("berried") until the shrimplets hatch.
+reproduction_mode = "berried_carrier"
+brood_size = [3, 8]
 chance_per_hour = 0.02
-brood_size = { min = 3, max = 8 }
 
 
 [[species]]
@@ -262,7 +405,6 @@ id = "mystery_snail"
 name = "Mystery Snail"
 description = "A gentle giant that grazes algae off the glass and gravel."
 class = "invertebrate"
-diet = ["algae", "waste"]
 spawn_weight = 1.2
 max_population = 6
 
@@ -278,12 +420,10 @@ palette = { o = "light_yellow" }
 mask = ['       ', '     o ', '       ']
 
 [species.movement]
-style = "crawl"
+locomotion_style = "wall_and_surface_cling"
 speed = 0.25
-zones = ["bottom"]
-
-[species.behavior]
-climbs_glass = true
+preferred_zones = ["bottom", "glass_wall"]
+activity_cycle = "cathemeral"
 
 [species.cleaning]
 algae_per_hour = 0.8
@@ -295,10 +435,22 @@ maturity_hours = 180.0
 hunger_per_hour = 1.2
 waste_per_hour = 0.15
 temperature = { min = 20.0, max = 28.0 }
+ph = { min = 6.5, max = 8.2 }
 min_water_quality = 35.0
 sickness_resistance = 0.9
 
+[species.diet_profile]
+staple_foods = ["biofilm_algae", "algae_wafers", "sinking_wafers"]
+tolerated_foods = ["flakes", "micro_pellets"]
+grazes_tank_algae = true
+
+[species.predation]
+size_class = "medium"
+predation_style = "none"
+
 [species.breeding]
+# Lays a pink clutch on the glass just above the waterline.
+reproduction_mode = "invertebrate_clutch"
+brood_size = [6, 14]
 chance_per_hour = 0.06
 cooldown_hours = 24.0
-brood_size = { min = 6, max = 14 }

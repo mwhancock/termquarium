@@ -5,7 +5,9 @@
 //! without reading the loader.
 
 use super::schema::{
-    AnchorPoint, Bounds, DecorationDef, FishSpeciesDef, PlantArt, PlantSpeciesDef, Sprite,
+    AnchorPoint, Bounds, BreedingDef, DecorationDef, DietFood, DietProfile, FishSpeciesDef,
+    MovementDef, ParentalCare, PlantArt, PlantSpeciesDef, PredationDef, PredationStyle,
+    ReproductionMode, SocialDef, SpeciesClass, Sprite,
 };
 
 /// Content that can check itself after deserializing.
@@ -203,12 +205,12 @@ impl Validate for FishSpeciesDef {
         c.id(&self.id);
         c.name(&self.name);
         c.sprite("sprite", &self.sprite);
-        c.non_negative("movement.speed", self.movement.speed);
-        if self.diet.is_empty() {
-            c.fail("`diet` must list at least one food");
-        }
         c.non_negative("cleaning.algae_per_hour", self.cleaning.algae_per_hour);
         c.non_negative("cleaning.waste_per_hour", self.cleaning.waste_per_hour);
+        c.movement(&self.movement);
+        c.social(&self.social);
+        c.diet(&self.diet_profile);
+        c.predation(&self.predation);
 
         let s = &self.stats;
         c.positive("stats.lifespan_hours", s.lifespan_hours);
@@ -222,20 +224,179 @@ impl Validate for FishSpeciesDef {
         c.non_negative("stats.hunger_per_hour", s.hunger_per_hour);
         c.non_negative("stats.waste_per_hour", s.waste_per_hour);
         c.temperature("stats.temperature", &s.temperature);
+        if !s.ph.min.is_finite()
+            || !s.ph.max.is_finite()
+            || s.ph.min > s.ph.max
+            || s.ph.min < 0.0
+            || s.ph.max > 14.0
+        {
+            c.fail(format!(
+                "`stats.ph` must have 0 <= min <= max <= 14 (got {}..={})",
+                s.ph.min, s.ph.max
+            ));
+        }
+        c.non_negative("stats.ammonia_sensitivity", s.ammonia_sensitivity);
         c.percent("stats.min_water_quality", s.min_water_quality);
         c.fraction("stats.sickness_resistance", s.sickness_resistance);
 
-        let b = &self.breeding;
-        c.fraction("breeding.chance_per_hour", b.chance_per_hour);
-        c.non_negative("breeding.cooldown_hours", b.cooldown_hours);
-        c.ordered("breeding.brood_size", &b.brood_size);
-        if b.enabled && b.brood_size.max == 0 {
-            c.fail("`breeding.brood_size.max` must be at least 1 when breeding is enabled");
-        }
+        c.breeding(&self.breeding, self.class);
 
         c.non_negative("spawn_weight", self.spawn_weight);
         c.finish()
     }
+}
+
+impl Checker {
+    fn movement(&mut self, m: &MovementDef) {
+        self.non_negative("movement.speed", m.speed);
+        self.fraction("movement.shyness", m.shyness);
+        self.percent(
+            "movement.stress_glass_surf_threshold",
+            m.stress_glass_surf_threshold,
+        );
+        if m.surface_air_gulper && m.air_gulp_interval_ticks == 0 {
+            self.fail(
+                "`movement.air_gulp_interval_ticks` must be at least 1 when `surface_air_gulper` is on (300 ticks is about 30 seconds)",
+            );
+        }
+        if let Some(z) = duplicate(&m.preferred_zones) {
+            self.fail(format!(
+                "`movement.preferred_zones` lists `{}` more than once",
+                enum_name(&z)
+            ));
+        }
+    }
+
+    fn social(&mut self, s: &SocialDef) {
+        self.positive("social.school_radius", s.school_radius);
+        self.fraction("social.territorial_aggression", s.territorial_aggression);
+        if s.min_comfort_group_size > 1 && !s.social_mode.flocks() {
+            self.fail(format!(
+                "`social.min_comfort_group_size` is {} but `social_mode` is `{}`; only `loose_group` and `tight_school` species need company",
+                s.min_comfort_group_size,
+                enum_name(&s.social_mode)
+            ));
+        }
+    }
+
+    fn diet(&mut self, d: &DietProfile) {
+        let listed: Vec<_> = d.listed().collect();
+        for (i, &(list, food)) in listed.iter().enumerate() {
+            if let Some(&(first, _)) = listed[..i].iter().find(|(_, f)| *f == food) {
+                let hint = if first == "staple_foods" && d.staple_foods == [DietFood::Flakes] {
+                    " (`staple_foods` defaults to [\"flakes\"] when left out)"
+                } else {
+                    ""
+                };
+                self.fail(format!(
+                    "`diet_profile` lists `{}` in both `{first}` and `{list}`; put each food in one list{hint}",
+                    food.as_str()
+                ));
+            }
+        }
+        if listed.iter().any(|&(_, f)| f == DietFood::BiofilmAlgae) && !d.grazes_tank_algae {
+            self.fail(
+                "`diet_profile` lists `biofilm_algae` but `grazes_tank_algae` is off; turn it on so the species can reach the algae",
+            );
+        }
+        if listed.is_empty() && !d.grazes_tank_algae && !d.scavenges_detritus {
+            self.fail(
+                "`diet_profile` gives it nothing to eat: list at least one food, or turn on `grazes_tank_algae` or `scavenges_detritus`",
+            );
+        }
+    }
+
+    fn predation(&mut self, p: &PredationDef) {
+        self.percent(
+            "predation.predation_hunger_threshold",
+            p.predation_hunger_threshold,
+        );
+        if p.predation_style == PredationStyle::None {
+            self.non_negative("predation.predation_radius", p.predation_radius);
+        } else {
+            self.positive("predation.predation_radius", p.predation_radius);
+        }
+    }
+
+    fn breeding(&mut self, b: &BreedingDef, class: SpeciesClass) {
+        self.fraction("breeding.chance_per_hour", b.chance_per_hour);
+        self.non_negative("breeding.cooldown_hours", b.cooldown_hours);
+        self.fraction(
+            "breeding.inexperienced_clutch_eat_chance",
+            b.inexperienced_clutch_eat_chance,
+        );
+        let [min, max] = b.brood_size;
+        if min > max {
+            self.fail(format!(
+                "`breeding.brood_size` is [{min}, {max}] but the first number (min) must not exceed the second (max)"
+            ));
+        }
+        if b.breeds() && max == 0 {
+            self.fail(format!(
+                "`breeding.brood_size` must allow at least 1 offspring when `reproduction_mode` is `{}`; set `reproduction_mode = \"none\"` for a species that doesn't breed",
+                b.reproduction_mode.as_str()
+            ));
+        }
+        let mode = b.reproduction_mode;
+        match class {
+            SpeciesClass::Fish if mode.invertebrate_only() => self.fail(format!(
+                "`breeding.reproduction_mode = \"{}\"` is for invertebrates; fish use `egg_scatterer`, `broad_leaf_or_slate_spawner`, `cave_spawner`, `bubble_nester`, `livebearer` or `none`",
+                mode.as_str()
+            )),
+            SpeciesClass::Invertebrate
+                if !matches!(
+                    mode,
+                    ReproductionMode::None
+                        | ReproductionMode::Livebearer
+                        | ReproductionMode::InvertebrateClutch
+                        | ReproductionMode::BerriedCarrier
+                ) =>
+            {
+                self.fail(format!(
+                    "`breeding.reproduction_mode = \"{}\"` is for fish; invertebrates use `invertebrate_clutch`, `berried_carrier`, `livebearer` or `none`",
+                    mode.as_str()
+                ))
+            }
+            _ => {}
+        }
+        if class == SpeciesClass::Invertebrate
+            && (b.parental_care != ParentalCare::None || b.requires_pair_bond)
+        {
+            self.fail(
+                "`breeding.parental_care` and `breeding.requires_pair_bond` only apply to fish; remove them from invertebrates",
+            );
+        }
+        if b.parental_care != ParentalCare::None && !mode.lays_fish_eggs() {
+            self.fail(format!(
+                "`breeding.parental_care = \"{}\"` needs a clutch to guard, but `reproduction_mode` is `{}`; use an egg-laying mode or `parental_care = \"none\"`",
+                enum_name(&b.parental_care),
+                mode.as_str()
+            ));
+        }
+        if b.inexperienced_clutch_eat_chance > 0.0 && !mode.lays_fish_eggs() {
+            self.fail(format!(
+                "`breeding.inexperienced_clutch_eat_chance` is set but `reproduction_mode` `{}` lays no clutch to eat",
+                mode.as_str()
+            ));
+        }
+    }
+}
+
+/// The first value that appears twice in `items`.
+fn duplicate<T: PartialEq + Copy>(items: &[T]) -> Option<T> {
+    items
+        .iter()
+        .enumerate()
+        .find(|(i, x)| items[..*i].contains(x))
+        .map(|(_, &x)| x)
+}
+
+/// The TOML spelling of a unit enum variant.
+fn enum_name<T: serde::Serialize>(value: &T) -> String {
+    toml::Value::try_from(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "?".to_owned())
 }
 
 impl Validate for PlantSpeciesDef {

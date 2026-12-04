@@ -66,17 +66,26 @@ fn sample_species() -> FishSpeciesDef {
             ..sprite(&[&["~=>"], &["-=>"]])
         },
         movement: MovementDef {
-            style: MovementStyle::Crawl,
+            locomotion_style: LocomotionStyle::WallAndSurfaceCling,
             speed: 0.75,
-            zones: vec![Zone::Bottom, Zone::Lower],
-        },
-        behavior: BehaviorFlags {
-            climbs_glass: true,
-            hides: true,
-            nocturnal: true,
+            preferred_zones: vec![SwimZone::Bottom, SwimZone::GlassWall],
+            activity_cycle: ActivityCycle::Nocturnal,
+            shyness: 0.6,
             ..Default::default()
         },
-        diet: vec![Food::Algae, Food::Waste],
+        social: SocialDef::default(),
+        diet_profile: DietProfile {
+            staple_foods: vec![DietFood::AlgaeWafers, DietFood::SinkingWafers],
+            supplemental_foods: vec![DietFood::BiofilmAlgae],
+            tolerated_foods: vec![DietFood::Flakes],
+            grazes_tank_algae: true,
+            scavenges_detritus: true,
+        },
+        predation: PredationDef {
+            size_class: SizeClass::Tiny,
+            predation_style: PredationStyle::None,
+            ..Default::default()
+        },
         cleaning: CleaningDef {
             algae_per_hour: 0.3,
             waste_per_hour: 0.5,
@@ -84,10 +93,13 @@ fn sample_species() -> FishSpeciesDef {
         stats: SpeciesStats {
             lifespan_hours: 400.0,
             sickness_resistance: 0.8,
+            ph: Bounds::new(6.5, 7.8),
+            ammonia_sensitivity: 1.5,
             ..Default::default()
         },
         breeding: BreedingDef {
-            brood_size: Bounds::new(4, 10),
+            reproduction_mode: ReproductionMode::BerriedCarrier,
+            brood_size: [4, 10],
             ..Default::default()
         },
         spawn_weight: 1.5,
@@ -285,8 +297,12 @@ fn builtins_load_cleanly() {
 
     let snail = reg.species.get("nerite_snail").unwrap();
     assert_eq!(snail.class, SpeciesClass::Invertebrate);
-    assert_eq!(snail.movement.style, MovementStyle::Crawl);
-    assert!(snail.behavior.climbs_glass && snail.cleaning.is_cleaner());
+    assert_eq!(
+        snail.movement.locomotion_style,
+        LocomotionStyle::WallAndSurfaceCling
+    );
+    assert!(snail.movement.climbs_glass() && snail.cleaning.is_cleaner());
+    assert!(snail.diet_profile.grazes_tank_algae);
     assert!(
         reg.species
             .get("cherry_shrimp")
@@ -340,7 +356,13 @@ fn custom_overrides_builtin_and_fills_defaults() {
     let guppy = reg.species.get("guppy").unwrap();
     assert_eq!(guppy.name, "Fancy Guppy");
     assert_eq!(guppy.stats, SpeciesStats::default());
-    assert_eq!(guppy.diet, vec![Food::Flakes]);
+    // Every trait table falls back to its defaults.
+    assert_eq!(guppy.movement, MovementDef::default());
+    assert_eq!(guppy.social, SocialDef::default());
+    assert_eq!(guppy.diet_profile, DietProfile::default());
+    assert_eq!(guppy.predation, PredationDef::default());
+    assert_eq!(guppy.breeding, BreedingDef::default());
+    assert_eq!(guppy.food_fit(FoodKind::Flakes), Some(FoodFit::Staple));
     assert_eq!(reg.species.source("guppy"), Some(&Source::File(path)));
 }
 
@@ -493,4 +515,246 @@ fn colours_parse_and_print() {
             .unwrap_err()
             .contains("light_green")
     );
+}
+
+#[test]
+fn diet_and_water_preferences_are_validated() {
+    let mut def = sample_species();
+    assert!(def.problems().is_empty(), "{:?}", def.problems());
+
+    def.diet_profile.supplemental_foods = vec![DietFood::SinkingWafers, DietFood::BiofilmAlgae];
+    def.diet_profile.grazes_tank_algae = false;
+    def.stats.ph = Bounds::new(7.5, 6.5);
+    def.stats.ammonia_sensitivity = -1.0;
+    let problems = def.problems().join("\n");
+    assert!(
+        problems.contains("`sinking_wafers` in both `staple_foods` and `supplemental_foods`"),
+        "{problems}"
+    );
+    assert!(problems.contains("biofilm_algae"), "{problems}");
+    assert!(problems.contains("stats.ph"), "{problems}");
+    assert!(problems.contains("stats.ammonia_sensitivity"), "{problems}");
+}
+
+#[test]
+fn trait_ranges_and_combinations_are_validated() {
+    let mut def = sample_species();
+    def.movement.shyness = 1.5;
+    def.movement.stress_glass_surf_threshold = 120.0;
+    def.movement.surface_air_gulper = true;
+    def.movement.air_gulp_interval_ticks = 0;
+    def.social.territorial_aggression = -0.1;
+    def.social.min_comfort_group_size = 6;
+    def.breeding.brood_size = [9, 3];
+    def.breeding.inexperienced_clutch_eat_chance = 2.0;
+    def.breeding.parental_care = ParentalCare::GuardEggsAndFry;
+    let problems = def.problems().join("\n");
+    for needle in [
+        "movement.shyness",
+        "movement.stress_glass_surf_threshold",
+        "air_gulp_interval_ticks",
+        "social.territorial_aggression",
+        "min_comfort_group_size",
+        "[9, 3]",
+        "inexperienced_clutch_eat_chance",
+        "only apply to fish",
+    ] {
+        assert!(
+            problems.contains(needle),
+            "missing {needle:?} in:\n{problems}"
+        );
+    }
+
+    // Fish and invertebrates each have their own reproduction modes.
+    let mut fish = sample_species();
+    fish.class = SpeciesClass::Fish;
+    let problems = fish.problems().join("\n");
+    assert!(problems.contains("is for invertebrates"), "{problems}");
+    let mut snail = sample_species();
+    snail.breeding.reproduction_mode = ReproductionMode::CaveSpawner;
+    let problems = snail.problems().join("\n");
+    assert!(problems.contains("is for fish"), "{problems}");
+
+    // Guarding needs a clutch.
+    let mut live = sample_species();
+    live.class = SpeciesClass::Fish;
+    live.breeding.reproduction_mode = ReproductionMode::Livebearer;
+    live.breeding.parental_care = ParentalCare::FanAndGuardEggs;
+    assert!(
+        live.problems()
+            .join("\n")
+            .contains("needs a clutch to guard")
+    );
+
+    // A species that eats nothing is refused.
+    let mut starving = sample_species();
+    starving.diet_profile = DietProfile {
+        staple_foods: vec![],
+        supplemental_foods: vec![],
+        tolerated_foods: vec![],
+        grazes_tank_algae: false,
+        scavenges_detritus: false,
+    };
+    assert!(starving.problems().join("\n").contains("nothing to eat"));
+}
+
+#[test]
+fn trait_tables_parse_from_toml_and_reject_unknown_keys() {
+    let text = r#"
+        [[species]]
+        id = "betta"
+        name = "Betta"
+        [species.sprite]
+        frames = [["<)>"]]
+        [species.movement]
+        locomotion_style = "undulate"
+        preferred_zones = ["surface", "hardscape_surface"]
+        activity_cycle = "crepuscular"
+        surface_air_gulper = true
+        air_gulp_interval_ticks = 6000
+        [species.social]
+        social_mode = "territorial_solitary"
+        territorial_aggression = 0.9
+        fin_nipper = true
+        [species.diet_profile]
+        staple_foods = ["micro_pellets"]
+        supplemental_foods = ["bloodworms"]
+        [species.predation]
+        size_class = "small"
+        predation_style = "snail_hunter"
+        predation_hunger_threshold = 35.0
+        [species.breeding]
+        reproduction_mode = "bubble_nester"
+        parental_care = "guard_eggs_and_fry"
+        brood_size = { min = 3, max = 9 }
+    "#;
+    let file: ContentFile = toml::from_str(text).unwrap();
+    let betta = &file.species[0];
+    assert!(betta.problems().is_empty(), "{:?}", betta.problems());
+    assert_eq!(betta.movement.locomotion_style, LocomotionStyle::Undulate);
+    assert_eq!(betta.movement.activity_cycle, ActivityCycle::Crepuscular);
+    assert_eq!(betta.movement.speed, 2.0, "unset keys keep their defaults");
+    assert_eq!(betta.social.social_mode, SocialMode::TerritorialSolitary);
+    assert_eq!(betta.predation.predation_style, PredationStyle::SnailHunter);
+    assert_eq!(betta.predation.predation_radius, 8.0);
+    assert_eq!(
+        betta.breeding.reproduction_mode,
+        ReproductionMode::BubbleNester
+    );
+    assert_eq!(
+        betta.breeding.brood_size,
+        [3, 9],
+        "the old table form still reads"
+    );
+    // Micro-pellets drop with the flakes.
+    assert_eq!(betta.food_fit(FoodKind::Flakes), Some(FoodFit::Staple));
+    assert_eq!(betta.food_fit(FoodKind::Wafers), None);
+
+    for (table, typo) in [
+        ("movement", "shynes = 0.5"),
+        ("social", "schooling = true"),
+        ("diet_profile", "staples = [\"flakes\"]"),
+        ("predation", "radius = 3.0"),
+        ("breeding", "needs_egg_surface = true"),
+    ] {
+        let text = format!(
+            "[[species]]\nid = \"x\"\nname = \"X\"\nsprite = {{ frames = [[\"<>\"]] }}\n[species.{table}]\n{typo}\n"
+        );
+        let err = toml::from_str::<ContentFile>(&text)
+            .unwrap_err()
+            .to_string();
+        let key = typo.split(' ').next().unwrap();
+        assert!(err.contains(key), "{table}: {err}");
+    }
+    // The old flat `[species.behavior]` table is gone.
+    let old = "[[species]]\nid = \"x\"\nname = \"X\"\nsprite = { frames = [[\"<>\"]] }\n[species.behavior]\nschooling = true\n";
+    assert!(toml::from_str::<ContentFile>(old).is_err());
+}
+
+#[test]
+fn builtin_species_use_explicit_traits() {
+    let reg = ContentRegistry::builtin();
+    let get = |id| reg.species.get(id).unwrap();
+    let neon = get("neon_tetra");
+    assert_eq!(neon.social.social_mode, SocialMode::TightSchool);
+    assert!(neon.social.min_comfort_group_size >= 5);
+    assert_eq!(neon.predation.size_class, SizeClass::Tiny);
+    assert_eq!(
+        neon.breeding.reproduction_mode,
+        ReproductionMode::EggScatterer
+    );
+    let cory = get("corydoras_catfish");
+    assert!(cory.movement.bottom_sifter && cory.movement.surface_air_gulper);
+    assert!(cory.movement.glass_surfs());
+    let angel = get("angelfish");
+    assert_eq!(
+        angel.predation.predation_style,
+        PredationStyle::AmbushPiscivore
+    );
+    assert_eq!(
+        angel.breeding.reproduction_mode,
+        ReproductionMode::BroadLeafOrSlateSpawner
+    );
+    assert!(angel.breeding.requires_pair_bond && angel.social.long_finned);
+    assert_eq!(angel.breeding.parental_care, ParentalCare::GuardEggsAndFry);
+    assert!(angel.breeding.inexperienced_clutch_eat_chance > 0.0);
+    let snail = get("mystery_snail");
+    assert_eq!(
+        snail.breeding.reproduction_mode,
+        ReproductionMode::InvertebrateClutch
+    );
+    let shrimp = get("cherry_shrimp");
+    assert_eq!(shrimp.movement.locomotion_style, LocomotionStyle::BottomHop);
+    assert_eq!(
+        shrimp.breeding.reproduction_mode,
+        ReproductionMode::BerriedCarrier
+    );
+    assert!(shrimp.diet_profile.scavenges_detritus);
+}
+
+#[test]
+fn foods_fit_and_cycle() {
+    let builtin = ContentRegistry::builtin();
+    let neon = builtin.species.get("neon_tetra").unwrap();
+    assert_eq!(neon.stats.ph, Bounds::new(6.0, 7.0));
+    assert_eq!(neon.stats.temperature, Bounds::new(22.0, 26.0));
+    let cory = builtin.species.get("corydoras_catfish").unwrap();
+    assert_eq!(cory.food_fit(FoodKind::Wafers), Some(FoodFit::Staple));
+    assert!(cory.stats.ammonia_sensitivity > neon.stats.ammonia_sensitivity);
+    let angel = builtin.species.get("angelfish").unwrap();
+    assert_eq!(angel.stats.temperature, Bounds::new(25.0, 28.0));
+    assert_eq!(angel.food_fit(FoodKind::Veggie), Some(FoodFit::Supplement));
+    let shrimp = builtin.species.get("cherry_shrimp").unwrap();
+    assert_eq!(shrimp.diet_profile.grazing_fit(), Some(FoodFit::Supplement));
+
+    // Keys and cycling cover every food.
+    for kind in FoodKind::ALL {
+        assert_eq!(FoodKind::from_key(kind.key()), Some(kind));
+        assert_eq!(kind.cycle(true).cycle(false), kind);
+    }
+    assert_eq!(FoodKind::Veggie.cycle(true), FoodKind::Flakes);
+}
+
+#[test]
+fn readme_species_examples_load_cleanly() {
+    let readme = include_str!("../../README.md");
+    let blocks: Vec<&str> = readme
+        .split("```toml")
+        .skip(1)
+        .filter_map(|b| b.split("```").next())
+        .filter(|b| b.contains("[[species]]"))
+        .collect();
+    assert!(blocks.len() >= 2, "expected the README's species examples");
+    for block in blocks {
+        let file: ContentFile = toml::from_str(block)
+            .unwrap_or_else(|e| panic!("README example doesn't parse:\n{block}\n{e}"));
+        for def in &file.species {
+            assert!(
+                def.problems().is_empty(),
+                "{}: {:?}",
+                def.id,
+                def.problems()
+            );
+        }
+    }
 }

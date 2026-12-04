@@ -169,6 +169,15 @@ impl<T> Default for Catalog<T> {
     }
 }
 
+#[cfg(test)]
+impl Catalog<FishSpeciesDef> {
+    /// Add or replace a species, as a custom content file would.
+    pub fn insert_for_test(&mut self, def: FishSpeciesDef) {
+        let id = def.id.clone();
+        self.insert(&id, def, Source::Builtin("test"));
+    }
+}
+
 impl<T> Catalog<T> {
     /// Add or replace by id, returning where the replaced definition came from.
     fn insert(&mut self, id: &str, def: T, source: Source) -> Option<Source> {
