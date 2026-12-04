@@ -7,11 +7,12 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::content::{
-    ColorSpec, ContentRegistry, NamedColor, PlantArt, PlantPlacement, PlantSpeciesDef, Point,
-    Sprite,
+    ColorSpec, ContentRegistry, DecorationDef, NamedColor, PlantArt, PlantPlacement,
+    PlantSpeciesDef, Point, Sprite,
 };
 use crate::sim::entities::{ColorVariant, Facing, Fish, LifeStage};
 use crate::sim::flora::Plant;
+use crate::sim::hardscape::{PlacedDecoration, decoration_origin};
 use crate::sim::invertebrates::Invertebrate;
 
 /// One visible cell of a compiled sprite frame.
@@ -85,15 +86,16 @@ impl CompiledSprite {
     }
 }
 
-/// Collection of compiled species and plant sprites loaded from a [`ContentRegistry`].
+/// Collection of compiled species, plant, and decoration sprites loaded from a [`ContentRegistry`].
 #[derive(Debug, Clone, Default)]
 pub struct SpriteAtlas {
     species: HashMap<String, CompiledSprite>,
     plants: HashMap<String, Vec<CompiledSprite>>,
+    decor: HashMap<String, CompiledSprite>,
 }
 
 impl SpriteAtlas {
-    /// Compile sprites for every species and staged plant registered in `registry`.
+    /// Compile sprites for every species, staged plant, and decoration registered in `registry`.
     pub fn from_registry(registry: &ContentRegistry) -> Self {
         let mut species = HashMap::with_capacity(registry.species.len());
         for def in registry.species.iter() {
@@ -110,7 +112,15 @@ impl SpriteAtlas {
                 plants.insert(def.id.clone(), stages);
             }
         }
-        Self { species, plants }
+        let mut decor = HashMap::with_capacity(registry.decor.len());
+        for def in registry.decor.iter() {
+            decor.insert(def.id.clone(), CompiledSprite::from_sprite(&def.sprite));
+        }
+        Self {
+            species,
+            plants,
+            decor,
+        }
     }
 
     /// Look up the compiled full-size sprite for a species id.
@@ -349,6 +359,54 @@ impl SpriteAtlas {
                                 .set_style(Style::new().fg(spec_to_color(sprite_cell.color)));
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Draw a placed hardscape decoration into `buf` within `area`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_decoration(
+        &self,
+        placed: &PlacedDecoration,
+        def: &DecorationDef,
+        tick: u64,
+        area: Rect,
+        width: u16,
+        water_rows: u16,
+        buf: &mut Buffer,
+    ) {
+        if width == 0 || water_rows == 0 {
+            return;
+        }
+        let Some(compiled) = self.decor.get(&placed.decor_id) else {
+            return;
+        };
+        let anim_tick = tick.wrapping_add(placed.anim_offset);
+        let Some(frame) = compiled.frame(Facing::Right, anim_tick) else {
+            return;
+        };
+        let (origin_x, origin_y) = decoration_origin(placed, def, water_rows);
+        let max_x = i32::from(width);
+        let max_y = i32::from(water_rows);
+
+        for (dy, row) in frame.rows.iter().enumerate() {
+            let cy = origin_y + dy as i32;
+            if cy < 0 || cy >= max_y {
+                continue;
+            }
+            for (dx, cell) in row.iter().enumerate() {
+                let Some(sprite_cell) = cell else {
+                    continue;
+                };
+                let cx = origin_x + dx as i32;
+                if cx < 0 || cx >= max_x {
+                    continue;
+                }
+                if let Some(buf_cell) = buf.cell_mut((area.x + cx as u16, area.y + cy as u16)) {
+                    buf_cell
+                        .set_char(sprite_cell.glyph)
+                        .set_style(Style::new().fg(spec_to_color(sprite_cell.color)));
                 }
             }
         }

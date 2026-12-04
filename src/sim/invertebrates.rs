@@ -588,6 +588,7 @@ pub enum ShopCategory {
     Fish,
     Invertebrate,
     Plant,
+    Hardscape,
 }
 
 /// One row of the shop catalog.
@@ -707,6 +708,13 @@ impl World {
                 price: crate::sim::flora::plant_price(def),
                 count: self.plant_count(&def.id),
             }))
+            .chain(self.registry.decor.iter().map(|def| ShopItem {
+                species_id: def.id.clone(),
+                name: def.name.clone(),
+                category: ShopCategory::Hardscape,
+                price: crate::sim::hardscape::decor_price(def),
+                count: self.decoration_count(&def.id),
+            }))
             .collect();
         items.sort_by(|a, b| {
             category_rank(a.category)
@@ -717,12 +725,15 @@ impl World {
         items
     }
 
-    /// Buy a species or plant cutting with Tank Points.
+    /// Buy a species, plant cutting, or hardscape decoration with Tank Points.
     pub fn buy(&mut self, species_id: &str) -> Result<(), String> {
-        if self.registry.species.get(species_id).is_none()
-            && self.registry.plants.get(species_id).is_some()
-        {
-            return self.buy_plant(species_id);
+        if self.registry.species.get(species_id).is_none() {
+            if self.registry.plants.get(species_id).is_some() {
+                return self.buy_plant(species_id);
+            }
+            if self.registry.decor.get(species_id).is_some() {
+                return self.buy_decoration(species_id);
+            }
         }
         let (price, class, name, max_population) = match self.registry.species.get(species_id) {
             Some(def) => (
@@ -1140,6 +1151,7 @@ fn category_rank(category: ShopCategory) -> u8 {
         ShopCategory::Fish => 0,
         ShopCategory::Invertebrate => 1,
         ShopCategory::Plant => 2,
+        ShopCategory::Hardscape => 3,
     }
 }
 

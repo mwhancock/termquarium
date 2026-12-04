@@ -199,6 +199,9 @@ pub struct StepContext<'a> {
     pub water_quality: f32,
     pub config: &'a SimulationConfig,
     pub obstacles: &'a [Obstacle],
+    /// Stress-reduction fraction (`0.0..=1.0`) from a nearby rock cave or
+    /// hollow shelter for shy fish (`behavior.hides`).
+    pub stress_reduction: f32,
 }
 
 /// A single swimming fish in the tank.
@@ -335,6 +338,12 @@ impl Fish {
         self.wander_target
     }
 
+    /// Guide this fish's idle wander target (e.g. to a rock perch or cave).
+    pub(crate) fn set_wander_target(&mut self, x: f32, y: f32, timer: f32) {
+        self.wander_target = (x, y);
+        self.wander_timer = timer;
+    }
+
     pub fn is_alive(&self) -> bool {
         self.death.is_none()
     }
@@ -427,8 +436,16 @@ impl Fish {
 
         let stressed = ctx.water_quality < species.stats.min_water_quality || self.hunger >= 95.0;
         if stressed {
-            let health_loss =
-                2.0 * (1.0 - species.stats.sickness_resistance * 0.5) * hours * pace.stress;
+            let shelter_scale = if species.behavior.hides {
+                1.0 - ctx.stress_reduction.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let health_loss = 2.0
+                * (1.0 - species.stats.sickness_resistance * 0.5)
+                * shelter_scale
+                * hours
+                * pace.stress;
             self.health = (self.health - health_loss).clamp(0.0, 100.0);
         } else if self.health > 0.0
             && self.health < 100.0
@@ -976,6 +993,7 @@ mod tests {
                 water_quality: 100.0,
                 config: &cfg,
                 obstacles: &obstacles,
+                stress_reduction: 0.0,
             };
             fish.step(&ctx, species, &mut rng);
             let (min_x, max_x, min_y, max_y) = valid_bounds(60, 20, Some(species), fish.life_stage);
@@ -1022,6 +1040,7 @@ mod tests {
             water_quality: 100.0,
             config: &cfg,
             obstacles: &[],
+            stress_reduction: 0.0,
         };
         fish.step(&ctx, species, &mut rng);
         assert_eq!((fish.x, fish.y, fish.age_ticks, fish.hunger), before);
@@ -1067,6 +1086,7 @@ mod tests {
                 water_quality: 100.0,
                 config: &cfg,
                 obstacles: &[],
+                stress_reduction: 0.0,
             };
             tetra.step(&ctx, tetra_def, &mut rng);
             cory.step(&ctx, cory_def, &mut rng);
@@ -1112,6 +1132,7 @@ mod tests {
             water_quality: 100.0,
             config: &cfg,
             obstacles: &[],
+            stress_reduction: 0.0,
         };
         fish.step(&ctx, species, &mut rng);
         // Should decelerate smoothly rather than immediately snapping to -1.5.

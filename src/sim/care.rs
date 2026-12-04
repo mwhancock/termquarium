@@ -102,6 +102,12 @@ pub struct Bubble {
     phase: f32,
 }
 
+impl Bubble {
+    pub fn new(x: f32, y: f32, glyph: char, phase: f32) -> Self {
+        Self { x, y, glyph, phase }
+    }
+}
+
 /// A short message shown in the HUD.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
@@ -141,10 +147,15 @@ impl World {
         count
     }
 
-    /// Partial water change: restore quality, siphon some debris, and bubble.
+    /// Partial water change: restore quality, dilute ammonia/nitrate, gently
+    /// buffer pH back toward neutral, siphon some debris, and bubble.
     pub fn water_change(&mut self) {
         let before = self.water_quality;
         self.water_quality = (self.water_quality + WATER_CHANGE_AMOUNT).clamp(0.0, 100.0);
+        self.ammonia = (self.ammonia * 0.70).clamp(0.0, 8.0);
+        self.nitrate = (self.nitrate * 0.75).clamp(0.0, 80.0);
+        self.ph = (self.ph + (crate::sim::hardscape::PH_NEUTRAL - self.ph) * 0.25)
+            .clamp(crate::sim::hardscape::PH_MIN, crate::sim::hardscape::PH_MAX);
 
         let rng = &mut self.rng;
         self.waste
@@ -328,11 +339,21 @@ impl World {
         self.waste
             .retain(|w| w.settled_secs.is_none_or(|s| s < WASTE_DECOMPOSE_SECS));
 
-        // Water chemistry: everything rotting on the bottom fouls the water.
+        // Water chemistry: everything rotting on the bottom fouls the water
+        // and releases ammonia; biofilter bacteria convert ammonia into nitrate.
         let load_per_hour = self.debris_load_per_hour();
-        let loss = load_per_hour * self.config.waste_growth * dt / 3600.0;
+        let hours = dt / 3600.0;
+        let loss = load_per_hour * self.config.waste_growth * hours;
         if loss.is_finite() {
             self.water_quality = (self.water_quality - loss).clamp(0.0, 100.0);
+        }
+        if hours.is_finite() && hours > 0.0 {
+            let ammonia_in = load_per_hour * 0.04 * self.config.waste_growth * hours;
+            // Beneficial biofilter nitrifies ammonia -> nitrate.
+            let nitrified = (self.ammonia * 0.35 * hours).min(self.ammonia);
+            self.ammonia = (self.ammonia + ammonia_in - nitrified).clamp(0.0, 8.0);
+            let nitrate_in = nitrified * 6.0 + load_per_hour * 0.12 * self.config.waste_growth * hours;
+            self.nitrate = (self.nitrate + nitrate_in).clamp(0.0, 80.0);
         }
 
         // Visual effects run in real time so they still play while paused.

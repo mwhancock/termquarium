@@ -65,6 +65,7 @@ use crate::sim::entities::{
     CreatureRef, DeathCause, Fish, LifeStage, Obstacle, Pace, StepContext, valid_bounds,
 };
 use crate::sim::flora::Plant;
+use crate::sim::hardscape::{PH_MAX, PH_MIN, PH_NEUTRAL, PlacedDecoration};
 use crate::sim::inspect::creature_name;
 use crate::sim::invertebrates::{
     self, ALGAE_NUTRITION, ALGAE_SPAWN_CHANCE_PER_SEC, AlgaePatch, EggClutch, InvEvent,
@@ -124,6 +125,18 @@ const SCAVENGE_PER_RATING: f32 = 20.0;
 
 // ── Save file ───────────────────────────────────────────────────────────────
 
+fn default_ph() -> f32 {
+    PH_NEUTRAL
+}
+
+fn default_nitrate() -> f32 {
+    5.0
+}
+
+fn default_next_id() -> u64 {
+    1
+}
+
 /// The on-disk save. Borrows the world's collections when saving and owns
 /// them when loading.
 #[derive(Serialize, Deserialize)]
@@ -137,11 +150,19 @@ struct SaveFile<'a> {
     height: u16,
     temperature: f32,
     water_quality: f32,
+    #[serde(default = "default_ph")]
+    ph: f32,
+    #[serde(default)]
+    ammonia: f32,
+    #[serde(default = "default_nitrate")]
+    nitrate: f32,
     tank_points: f64,
     medicine_cooldown_ticks: u64,
     next_fish_id: u64,
     next_invertebrate_id: u64,
     next_plant_id: u64,
+    #[serde(default = "default_next_id")]
+    next_decor_id: u64,
     flora_seeded_to: u16,
     substrate_seed: u64,
     fish: Cow<'a, [Fish]>,
@@ -152,6 +173,8 @@ struct SaveFile<'a> {
     algae: Cow<'a, [AlgaePatch]>,
     plants: Cow<'a, [Plant]>,
     decorations: Cow<'a, [Obstacle]>,
+    #[serde(default)]
+    placed_decorations: Cow<'a, [PlacedDecoration]>,
 }
 
 /// Just enough of a save to check its version before parsing the rest.
@@ -171,11 +194,15 @@ impl<'a> SaveFile<'a> {
             height: world.height,
             temperature: world.temperature,
             water_quality: world.water_quality,
+            ph: world.ph,
+            ammonia: world.ammonia,
+            nitrate: world.nitrate,
             tank_points: world.tank_points,
             medicine_cooldown_ticks: world.medicine_cooldown_ticks,
             next_fish_id: world.next_fish_id,
             next_invertebrate_id: world.next_invertebrate_id,
             next_plant_id: world.next_plant_id,
+            next_decor_id: world.next_decor_id,
             flora_seeded_to: world.flora_seeded_to,
             substrate_seed: world.substrate_seed,
             fish: Cow::Borrowed(&world.fish),
@@ -186,6 +213,7 @@ impl<'a> SaveFile<'a> {
             algae: Cow::Borrowed(&world.algae),
             plants: Cow::Borrowed(&world.plants),
             decorations: Cow::Borrowed(&world.obstacles),
+            placed_decorations: Cow::Borrowed(&world.decorations),
         }
     }
 
@@ -197,6 +225,9 @@ impl<'a> SaveFile<'a> {
         world.tick_rate = self.tick_rate.max(1);
         world.temperature = finite_or(self.temperature, TEMP_TARGET).clamp(TEMP_MIN, TEMP_MAX);
         world.water_quality = finite_or(self.water_quality, 100.0).clamp(0.0, 100.0);
+        world.ph = finite_or(self.ph, PH_NEUTRAL).clamp(PH_MIN, PH_MAX);
+        world.ammonia = finite_or(self.ammonia, 0.0).clamp(0.0, 8.0);
+        world.nitrate = finite_or(self.nitrate, 5.0).clamp(0.0, 80.0);
         world.tank_points = if self.tank_points.is_finite() {
             self.tank_points.clamp(0.0, MAX_TANK_POINTS)
         } else {
@@ -206,6 +237,7 @@ impl<'a> SaveFile<'a> {
         world.next_fish_id = self.next_fish_id;
         world.next_invertebrate_id = self.next_invertebrate_id;
         world.next_plant_id = self.next_plant_id;
+        world.next_decor_id = self.next_decor_id;
         world.flora_seeded_to = self.flora_seeded_to;
         world.substrate_seed = self.substrate_seed;
         world.fish = self.fish.into_owned();
@@ -216,6 +248,7 @@ impl<'a> SaveFile<'a> {
         world.algae = self.algae.into_owned();
         world.plants = self.plants.into_owned();
         world.obstacles = self.decorations.into_owned();
+        world.decorations = self.placed_decorations.into_owned();
         // Clamps anything a hand-edited save put out of bounds.
         world.resize(self.width, self.height);
         world
@@ -640,6 +673,7 @@ impl World {
             water_quality: self.water_quality,
             config: &self.config,
             obstacles: &[],
+            stress_reduction: 0.0,
         };
         for fish in &mut self.fish {
             let Some(species) = self.registry.species.get(&fish.species_id) else {

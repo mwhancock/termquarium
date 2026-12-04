@@ -194,9 +194,27 @@ impl World {
             }
 
             let mid = ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+            // Substrate/leaf-spawners (like Angelfish) court near a valid
+            // egg-laying surface (Flat Slate Stone or Amazon Sword).
+            let anchor = self
+                .registry
+                .species
+                .get(&a.species_id)
+                .filter(|def| def.breeding.needs_egg_surface)
+                .and_then(|_| {
+                    self.egg_laying_surfaces()
+                        .into_iter()
+                        .min_by(|p, q| {
+                            (p.0 - mid.0)
+                                .hypot(p.1 - mid.1)
+                                .total_cmp(&(q.0 - mid.0).hypot(q.1 - mid.1))
+                        })
+                })
+                .map(|(sx, sy)| ((mid.0 + sx) * 0.5, (mid.1 + sy) * 0.5))
+                .unwrap_or(mid);
             let elapsed = secs + dt;
             if (secs / HEART_INTERVAL_SECS).floor() != (elapsed / HEART_INTERVAL_SECS).floor() {
-                self.spawn_heart(mid.0, mid.1);
+                self.spawn_heart(anchor.0, anchor.1);
             }
             // Circle a shared point on opposite sides, flattened vertically.
             let angle = elapsed * COURT_ORBIT_SPEED;
@@ -204,7 +222,7 @@ impl World {
             for (k, sign) in [(i, 1.0), (j, -1.0)] {
                 let fish = &mut self.fish[k];
                 fish.forage_target = None;
-                fish.activity_target = Some((mid.0 + ox * sign, mid.1 + oy * sign));
+                fish.activity_target = Some((anchor.0 + ox * sign, anchor.1 + oy * sign));
                 if let Activity::Courting { secs, .. } = &mut fish.activity {
                     *secs = elapsed;
                 }
@@ -255,6 +273,9 @@ impl World {
             let Some(def) = self.registry.species.get(&a.species_id) else {
                 continue;
             };
+            if def.breeding.needs_egg_surface && !self.has_egg_laying_surface() {
+                continue;
+            }
             if self.species_room(def) < 2 || self.tank_room() < 2 {
                 continue;
             }

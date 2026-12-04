@@ -118,6 +118,7 @@ impl World {
     /// Whether a creature at `(x, y)` is hidden in a dense plant cluster or a decoration.
     pub fn in_cover(&self, x: f32, y: f32) -> bool {
         self.in_plant_cover(x, y)
+            || self.in_decoration_cover(x, y)
             || self
                 .obstacles
                 .iter()
@@ -127,15 +128,20 @@ impl World {
     /// The closest spot inside cover to `(x, y)`, if the tank has any.
     fn nearest_cover(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let plant = self.nearest_plant_cover(x, y);
+        let placed = self.nearest_decoration_cover(x, y);
         let decor = self
             .obstacles
             .iter()
             .map(|o| (x.clamp(o.x, o.x + o.width), y.clamp(o.y, o.y + o.height)));
-        plant.into_iter().chain(decor).min_by(|a, b| {
-            (a.0 - x)
-                .hypot(a.1 - y)
-                .total_cmp(&(b.0 - x).hypot(b.1 - y))
-        })
+        plant
+            .into_iter()
+            .chain(placed)
+            .chain(decor)
+            .min_by(|a, b| {
+                (a.0 - x)
+                    .hypot(a.1 - y)
+                    .total_cmp(&(b.0 - x).hypot(b.1 - y))
+            })
     }
 
     /// Every creature small enough to be eaten and not currently in cover.
@@ -420,6 +426,7 @@ mod tests {
         world.fish.clear();
         world.invertebrates.clear();
         world.plants.clear();
+        world.decorations.clear();
         world
     }
 

@@ -25,10 +25,14 @@ const FLORA_SPACING: u16 = 9;
 pub const OVERGROWTH_HEIGHT_FRACTION: f32 = 0.75;
 /// Rooted plant floor coverage above this fraction of tank width is overcrowded.
 pub const OVERGROWTH_FLOOR_FRACTION: f32 = 0.45;
+/// Floating plant surface coverage above this fraction of tank width is overcrowded.
+pub const OVERGROWTH_SURFACE_FRACTION: f32 = 0.40;
 /// Target height fraction when trimming overgrown tall plants back.
 const TRIM_TARGET_HEIGHT_FRACTION: f32 = 0.45;
 /// Target floor coverage fraction when thinning overcrowded plants.
 const TRIM_TARGET_FLOOR_FRACTION: f32 = 0.35;
+/// Target surface coverage fraction when thinning overcrowded floating plants.
+const TRIM_TARGET_SURFACE_FRACTION: f32 = 0.28;
 
 /// Horizontal distance (in columns) within which plants form a dense cluster.
 pub const CLUSTER_RADIUS: u16 = 4;
@@ -399,6 +403,7 @@ impl World {
         let nutrient_bonus = (1.0 + ambient_nitrates * 0.6 + debris_nutrients).clamp(0.75, 3.0);
 
         let mut total_absorption = 0.0f32;
+        let mut floating_absorption = 0.0f32;
         let mut runners: Vec<(String, u16, PlantPlacement)> = Vec::new();
         let mut expired_ids: Vec<u64> = Vec::new();
         let mut waste_absorbed_columns: Vec<u16> = Vec::new();
@@ -426,6 +431,9 @@ impl World {
             // Waste & nitrate absorption slows down water quality decay.
             let absorption = def.effects.waste_absorption_per_hour * plant.maturity(def);
             total_absorption += absorption;
+            if def.placement == PlantPlacement::Floating {
+                floating_absorption += absorption;
+            }
 
             // Grow taller / advance stage.
             let max_g = max_growth(def);
@@ -463,11 +471,17 @@ impl World {
             self.plants.retain(|p| !expired_ids.contains(&p.id));
         }
 
-        // Apply waste/nitrate absorption to water quality.
+        // Apply waste/nitrate/ammonia absorption to water chemistry.
         if total_absorption > 0.0 {
             self.water_quality = (self.water_quality
                 + total_absorption * PLANT_STABILISATION * hours)
                 .clamp(0.0, 100.0);
+            // Plants draw down dissolved nitrates and some ammonia; floating
+            // stem clusters (like Hornwort) absorb both especially rapidly.
+            let nitrate_draw = (total_absorption * 2.5 + floating_absorption * 3.5) * hours;
+            let ammonia_draw = (total_absorption * 0.12 + floating_absorption * 0.35) * hours;
+            self.nitrate = (self.nitrate - nitrate_draw).clamp(0.0, 80.0);
+            self.ammonia = (self.ammonia - ammonia_draw).clamp(0.0, 8.0);
         }
 
         // Dissolve settled waste near absorbing roots.
@@ -524,6 +538,9 @@ impl World {
         let water_rows = self.water_rows();
         if !plant.is_visible(self.width, water_rows) {
             return false;
+        }
+        if def.effects.shelters_fry {
+            return true;
         }
         let in_cluster = self.visible_plants().any(|other| {
             other.id != plant.id && other.x.abs_diff(plant.x) <= CLUSTER_RADIUS
@@ -616,6 +633,34 @@ impl World {
         count as f32 / width as f32
     }
 
+    /// Fraction of the tank surface width (`0.0..=1.0`) covered by visible
+    /// floating plants (e.g. Hornwort, Duckweed).
+    pub fn surface_coverage(&self) -> f32 {
+        let width = usize::from(self.width);
+        let water_rows = self.water_rows();
+        if width == 0 || water_rows == 0 {
+            return 0.0;
+        }
+        let mut covered = vec![false; width];
+        for plant in self.visible_plants() {
+            let Some(def) = self.registry.plants.get(&plant.species_id) else {
+                continue;
+            };
+            if def.placement != PlantPlacement::Floating {
+                continue;
+            }
+            if let Some((left_x, right_x, _, _)) = plant.footprint(def, water_rows) {
+                let lo = usize::from(left_x).min(width - 1);
+                let hi = usize::from(right_x).min(width - 1);
+                for slot in &mut covered[lo..=hi] {
+                    *slot = true;
+                }
+            }
+        }
+        let count = covered.into_iter().filter(|&c| c).count();
+        count as f32 / width as f32
+    }
+
     /// Number of visible plants that have grown past 75% of tank height.
     pub fn overgrown_plant_count(&self) -> usize {
         let water_rows = self.water_rows();
@@ -629,17 +674,22 @@ impl World {
             .count()
     }
 
-    /// Whether the tank has overgrown tall plants or overcrowded floor space.
+    /// Whether the tank has overgrown tall plants, overcrowded floor space, or
+    /// an overcrowded floating surface canopy.
     pub fn is_overgrown(&self) -> bool {
-        self.overgrown_plant_count() > 0 || self.floor_coverage() > OVERGROWTH_FLOOR_FRACTION
+        self.overgrown_plant_count() > 0
+            || self.floor_coverage() > OVERGROWTH_FLOOR_FRACTION
+            || self.surface_coverage() > OVERGROWTH_SURFACE_FRACTION
     }
 
-    /// Current tank light level in `MIN_TANK_LIGHT..=1.0`. Overgrown stems and
-    /// crowded floor canopies dim the tank until trimmed.
+    /// Current tank light level in `MIN_TANK_LIGHT..=1.0`. Overgrown stems,
+    /// crowded floor canopies, and dense floating mats dim the tank until trimmed.
     pub fn tank_light(&self) -> f32 {
         let tall = self.overgrown_plant_count() as f32;
         let floor_excess = (self.floor_coverage() - OVERGROWTH_FLOOR_FRACTION).max(0.0);
-        let dim = (tall * 0.08 + floor_excess * 1.2).clamp(0.0, 1.0 - MIN_TANK_LIGHT);
+        let surface_excess = (self.surface_coverage() - OVERGROWTH_SURFACE_FRACTION).max(0.0);
+        let dim = (tall * 0.08 + floor_excess * 1.2 + surface_excess * 1.4)
+            .clamp(0.0, 1.0 - MIN_TANK_LIGHT);
         (1.0 - dim).clamp(MIN_TANK_LIGHT, 1.0)
     }
 
@@ -758,6 +808,33 @@ impl World {
                             .cmp(&neighbors(b))
                             .then_with(|| b.age_secs.total_cmp(&a.age_secs))
                     })
+                    .map(|(idx, _)| idx);
+                let Some(idx) = candidate else {
+                    break;
+                };
+                self.plants.swap_remove(idx);
+                result.thinned += 1;
+                result.points_awarded += POINTS_PER_THINNED_PLANT;
+            }
+        }
+
+        // 3. Thin overcrowded floating plants (e.g. Hornwort, Duckweed) so
+        // light reaches the plants below.
+        if self.surface_coverage() > OVERGROWTH_SURFACE_FRACTION {
+            while self.surface_coverage() > TRIM_TARGET_SURFACE_FRACTION {
+                let candidate = self
+                    .plants
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        p.is_visible(width, water_rows)
+                            && self
+                                .registry
+                                .plants
+                                .get(&p.species_id)
+                                .is_some_and(|d| d.placement == PlantPlacement::Floating)
+                    })
+                    .max_by(|(_, a), (_, b)| b.age_secs.total_cmp(&a.age_secs))
                     .map(|(idx, _)| idx);
                 let Some(idx) = candidate else {
                     break;
@@ -1047,5 +1124,54 @@ mod tests {
         assert!(world.buy("amazon_sword").is_ok());
         assert_eq!(world.plant_count("amazon_sword"), before + 1);
         assert!((world.tank_points - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn java_moss_shelters_fry_and_hornwort_rapidly_absorbs_nitrates_and_trims() {
+        let mut world = bare_world(40, 22, 21);
+        let bottom = f32::from(world.water_rows() - 1);
+
+        // Single Java Moss foreground carpet provides cover for fry/shrimplets.
+        world.plant_at("java_moss", 15, Some(1.0)).unwrap();
+        assert!(
+            world.in_plant_cover(15.0, bottom),
+            "java moss carpet should shelter fry and baby shrimp"
+        );
+
+        // Hornwort floating stem cluster rapidly absorbs excess nitrates and ammonia.
+        let mut bare = bare_world(40, 22, 22);
+        let mut floating = bare_world(40, 22, 22);
+        bare.nitrate = 40.0;
+        bare.ammonia = 1.5;
+        floating.nitrate = 40.0;
+        floating.ammonia = 1.5;
+        for x in [6, 14, 22, 30] {
+            floating.plant_at("hornwort", x, Some(2.0)).unwrap();
+        }
+        assert!(floating.surface_coverage() > OVERGROWTH_SURFACE_FRACTION);
+        assert!(floating.is_overgrown());
+
+        for _ in 0..360 {
+            bare.step_flora(10.0);
+            floating.step_flora(10.0);
+        }
+        assert!(
+            floating.nitrate < bare.nitrate - 5.0,
+            "hornwort should rapidly absorb nitrates: floating={} vs bare={}",
+            floating.nitrate,
+            bare.nitrate
+        );
+        assert!(
+            floating.ammonia < bare.ammonia - 0.5,
+            "hornwort should rapidly absorb ammonia: floating={} vs bare={}",
+            floating.ammonia,
+            bare.ammonia
+        );
+
+        // Trimming thins overcrowded floating Hornwort and awards TP.
+        let res = floating.trim_plants();
+        assert!(res.thinned > 0);
+        assert!(res.points_awarded > 0);
+        assert!(floating.surface_coverage() <= OVERGROWTH_SURFACE_FRACTION);
     }
 }

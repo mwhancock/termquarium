@@ -9,6 +9,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget};
 
+use crate::content::Layer;
 use crate::sim::World;
 use crate::sim::entities::{ColorVariant, CreatureRef, LifeStage, sprite_extent};
 use crate::sim::inspect::{CreatureInfo, Status};
@@ -144,9 +145,18 @@ impl Widget for Tank<'_> {
             put(buf, patch.x, patch.y, patch.glyph(), algae_style);
         }
 
-        // Living aquatic plants grow up from the substrate (or float at the surface).
+        // Background hardscape (river rocks, slate, driftwood, caves, castle).
         let visible_water = water_rows.min(height);
         let atlas = SpriteAtlas::from_registry(&world.registry);
+        for placed in world.visible_decorations() {
+            if let Some(def) = world.registry.decor.get(&placed.decor_id)
+                && def.placement.layer == Layer::Background
+            {
+                atlas.draw_decoration(placed, def, world.tick, area, width, visible_water, buf);
+            }
+        }
+
+        // Living aquatic plants grow up from the substrate (or float at the surface).
         for plant in world.visible_plants() {
             if let Some(def) = world.registry.plants.get(&plant.species_id) {
                 atlas.draw_plant(plant, def, world.tick, area, width, visible_water, buf);
@@ -189,6 +199,15 @@ impl Widget for Tank<'_> {
             .chain(world.fish.iter().filter(|f| f.is_alive()))
         {
             atlas.draw_fish(fish, world.tick, area, width, visible_water, buf);
+        }
+
+        // Foreground decorations (treasure chest, air stone) sit in front of fish.
+        for placed in world.visible_decorations() {
+            if let Some(def) = world.registry.decor.get(&placed.decor_id)
+                && def.placement.layer == Layer::Foreground
+            {
+                atlas.draw_decoration(placed, def, world.tick, area, width, visible_water, buf);
+            }
         }
 
         // Cleaners sit on the glass and gravel, in front of the fish.
@@ -243,38 +262,68 @@ impl Widget for Hud<'_> {
             q if q >= 40.0 => Color::Yellow,
             _ => Color::Red,
         };
+        let ph_color = match world.ph {
+            p if (6.4..=7.6).contains(&p) => Color::LightCyan,
+            p if (6.0..=8.0).contains(&p) => Color::Yellow,
+            _ => Color::LightRed,
+        };
+        let nh3_color = match world.ammonia {
+            a if a < 0.25 => Color::Green,
+            a if a < 1.0 => Color::Yellow,
+            _ => Color::Red,
+        };
+        let no3_color = match world.nitrate {
+            n if n < 20.0 => Color::Green,
+            n if n < 40.0 => Color::Yellow,
+            _ => Color::Red,
+        };
         let alive = world.fish.iter().filter(|f| f.is_alive()).count();
         let sick = world.fish.iter().filter(|f| f.is_sick()).count();
         let dead = world.fish.len() - alive;
-        let sep = Span::raw("  │  ").dark_gray();
+
+        let label_style = Style::new().fg(Color::Gray);
+        let value_style = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
+        let sep = Span::styled(" │ ", label_style);
         let mut spans = vec![
-            Span::raw(" Tick ").dark_gray(),
-            Span::raw(world.tick.to_string()).bold(),
+            Span::styled(" Tick ", label_style),
+            Span::styled(world.tick.to_string(), value_style),
             sep.clone(),
-            Span::raw("Temp ").dark_gray(),
-            Span::raw(format!("{:.1} °C", world.temperature)).bold(),
-            sep.clone(),
-            Span::raw("Water ").dark_gray(),
+            Span::styled("Temp ", label_style),
             Span::styled(
-                format!("{:.0}%", quality.floor()),
-                Style::new().fg(quality_color).bold(),
+                format!("{:.1} °C", world.temperature),
+                Style::new().fg(Color::LightCyan).add_modifier(Modifier::BOLD),
             ),
             sep.clone(),
-            Span::raw("Fish ").dark_gray(),
-            Span::raw(alive.to_string()).bold(),
+            Span::styled("Water ", label_style),
+            Span::styled(
+                format!("{:.0}%", quality.floor()),
+                Style::new().fg(quality_color).add_modifier(Modifier::BOLD),
+            ),
             sep.clone(),
-            Span::raw("Pop ").dark_gray(),
-            Span::raw(format!(
-                "{}/{}",
-                world.living_population(),
-                world.population_cap()
-            ))
-            .bold(),
+            Span::styled("pH ", label_style),
+            Span::styled(
+                format!("{:.1}", world.ph),
+                Style::new().fg(ph_color).add_modifier(Modifier::BOLD),
+            ),
             sep.clone(),
-            Span::raw("TP ").dark_gray(),
+            Span::styled("NH3 ", label_style),
+            Span::styled(
+                format!("{:.1}", world.ammonia),
+                Style::new().fg(nh3_color).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" NO3 ", label_style),
+            Span::styled(
+                format!("{:.0}", world.nitrate.round()),
+                Style::new().fg(no3_color).add_modifier(Modifier::BOLD),
+            ),
+            sep.clone(),
+            Span::styled("Fish ", label_style),
+            Span::styled(alive.to_string(), value_style),
+            sep.clone(),
+            Span::styled("TP ", label_style),
             Span::styled(
                 format!("{:.0}", world.tank_points.floor()),
-                Style::new().fg(Color::LightYellow).bold(),
+                Style::new().fg(Color::LightYellow).add_modifier(Modifier::BOLD),
             ),
         ];
         if sick > 0 {
@@ -282,14 +331,17 @@ impl Widget for Hud<'_> {
                 sep.clone(),
                 Span::styled(
                     format!("{sick} sick"),
-                    Style::new().fg(Color::LightGreen).bold(),
+                    Style::new().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
                 ),
             ]);
         }
         if dead > 0 {
             spans.extend([
                 sep.clone(),
-                Span::styled(format!("{dead} dead"), Style::new().fg(Color::Red).bold()),
+                Span::styled(
+                    format!("{dead} dead"),
+                    Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+                ),
             ]);
         }
         if world.is_overgrown() {
@@ -297,8 +349,8 @@ impl Widget for Hud<'_> {
             spans.extend([
                 sep.clone(),
                 Span::styled(
-                    format!("Overgrown ({light_pct}% light)"),
-                    Style::new().fg(Color::Yellow).bold(),
+                    format!("Overgrown ({light_pct}%)"),
+                    Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
                 ),
             ]);
         }
@@ -306,30 +358,41 @@ impl Widget for Hud<'_> {
             let secs = world
                 .medicine_cooldown_ticks
                 .div_ceil(world.tick_rate.max(1) as u64);
-            spans.extend([sep.clone(), Span::raw(format!("Meds {secs}s")).dark_gray()]);
+            spans.extend([
+                sep.clone(),
+                Span::styled(
+                    format!("Meds {secs}s"),
+                    Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ),
+            ]);
         }
         let stats = Line::from(spans);
-        let keys = Line::from(vec![
-            Span::raw("f").bold(),
-            Span::raw(" feed  ").dark_gray(),
-            Span::raw("w").bold(),
-            Span::raw(" water  ").dark_gray(),
-            Span::raw("t").bold(),
-            Span::raw(" trim  ").dark_gray(),
-            Span::raw("m").bold(),
-            Span::raw(" meds  ").dark_gray(),
-            Span::raw("c").bold(),
-            Span::raw(" net  ").dark_gray(),
-            Span::raw("s").bold(),
-            Span::raw(" shop  ").dark_gray(),
-            Span::raw("Tab").bold(),
-            Span::raw(" inspect  ").dark_gray(),
-            Span::raw("?").bold(),
-            Span::raw(" help  ").dark_gray(),
-            Span::raw("q").bold(),
-            Span::raw(" quit ").dark_gray(),
-        ])
-        .right_aligned();
+
+        let key_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        let meta_key_style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+        let desc_style = Style::new().fg(Color::Gray);
+        let key_spans = vec![
+            Span::styled(" f", key_style),
+            Span::styled(" feed  ", desc_style),
+            Span::styled("w", key_style),
+            Span::styled(" water  ", desc_style),
+            Span::styled("t", key_style),
+            Span::styled(" trim  ", desc_style),
+            Span::styled("m", key_style),
+            Span::styled(" meds  ", desc_style),
+            Span::styled("c", key_style),
+            Span::styled(" net  ", desc_style),
+            Span::styled("s", key_style),
+            Span::styled(" shop  ", desc_style),
+            Span::styled("Tab", key_style),
+            Span::styled(" inspect  ", desc_style),
+            Span::styled("?", meta_key_style),
+            Span::styled(" help  ", desc_style),
+            Span::styled("q", meta_key_style),
+            Span::styled(" quit ", desc_style),
+        ];
+        let keys_right = Line::from(key_spans.clone()).right_aligned();
+        let keys_left = Line::from(key_spans);
 
         let block = Block::bordered().border_type(BorderType::Rounded);
         let inner = block.inner(area);
@@ -338,22 +401,54 @@ impl Widget for Hud<'_> {
             return;
         }
         let row = Rect { height: 1, ..inner };
-        // Stats take priority; the key hints only show when there is room.
-        if inner.width as usize >= stats.width() + keys.width() {
-            keys.render(row, buf);
-        }
-        stats.render(row, buf);
-
-        if let Some(notice) = world.notice()
-            && inner.height > 1
-        {
-            Line::from(Span::raw(format!(" {notice}")).italic()).render(
-                Rect {
-                    y: inner.y + 1,
-                    ..row
-                },
-                buf,
-            );
+        // Show stats and key hints side-by-side when wide enough; otherwise
+        // place key hints on the second HUD row so they remain visible on
+        // narrower terminals.
+        let one_line = inner.width as usize >= stats.width() + keys_right.width();
+        if one_line {
+            keys_right.render(row, buf);
+            stats.render(row, buf);
+            if let Some(notice) = world.notice()
+                && inner.height > 1
+            {
+                Line::from(Span::styled(
+                    format!(" {notice}"),
+                    Style::new().fg(Color::White).add_modifier(Modifier::ITALIC),
+                ))
+                .render(
+                    Rect {
+                        y: inner.y + 1,
+                        ..row
+                    },
+                    buf,
+                );
+            }
+        } else {
+            stats.render(row, buf);
+            if inner.height > 1 {
+                keys_left.render(
+                    Rect {
+                        y: inner.y + 1,
+                        ..row
+                    },
+                    buf,
+                );
+            }
+            if let Some(notice) = world.notice()
+                && inner.height > 2
+            {
+                Line::from(Span::styled(
+                    format!(" {notice}"),
+                    Style::new().fg(Color::White).add_modifier(Modifier::ITALIC),
+                ))
+                .render(
+                    Rect {
+                        y: inner.y + 2,
+                        ..row
+                    },
+                    buf,
+                );
+            }
         }
     }
 }
@@ -439,6 +534,7 @@ fn draw_shop(frame: &mut Frame, world: &World, selected: usize) {
             ShopCategory::Fish => "fish",
             ShopCategory::Invertebrate => "cleaner",
             ShopCategory::Plant => "cutting",
+            ShopCategory::Hardscape => "decor",
         };
         let text = format!(
             " {:>2}. {:<18} {:>4} TP  {:<7} {} in tank",
@@ -1044,8 +1140,79 @@ mod tests {
         assert!(text.contains("Tick 0"));
         assert!(text.contains("25.0 °C"));
         assert!(text.contains("Water 100%"));
+        assert!(text.contains("pH 7.0"));
+        assert!(text.contains("NH3 0.0"));
+        assert!(text.contains("NO3 5"));
         assert!(text.contains("Fish "));
+        assert!(text.contains("TP 0"));
         assert!(text.contains('(') || text.contains(')'));
+    }
+
+    #[test]
+    fn hud_uses_high_contrast_colors_without_dark_gray_or_dim() {
+        let size = tank_size(Size::new(120, 30));
+        let world = World::with_seed(size.width, size.height, 4);
+        let terminal = render(120, 30, &world, None);
+        let area = Rect::new(0, 0, 120, 30);
+        let [_, hud_area] = layout(area);
+        let buf = terminal.backend().buffer();
+
+        for y in hud_area.y..hud_area.y + hud_area.height {
+            for x in hud_area.x..hud_area.x + hud_area.width {
+                let cell = buf.cell((x, y)).unwrap();
+                assert_ne!(
+                    cell.fg,
+                    Color::DarkGray,
+                    "HUD cell ({x},{y}) {:?} must not use Color::DarkGray",
+                    cell.symbol()
+                );
+                assert!(
+                    !cell.modifier.contains(Modifier::DIM),
+                    "HUD cell ({x},{y}) {:?} must not use Modifier::DIM",
+                    cell.symbol()
+                );
+            }
+        }
+
+        let text = screen_text(&terminal);
+        for needle in [
+            "Tick", "Temp", "Water", "pH", "NH3", "NO3", "Fish", "TP", "feed", "water", "meds",
+            "net", "shop", "help", "quit",
+        ] {
+            assert!(text.contains(needle), "HUD missing {needle:?}");
+        }
+    }
+
+    #[test]
+    fn shop_lists_hardscape_and_plant_varieties_and_tank_renders_decor() {
+        let size = tank_size(Size::new(100, 40));
+        let mut world = World::with_seed(size.width, size.height, 14);
+        world.decorations.clear();
+        world.place_decoration("driftwood", 30).unwrap();
+        world.place_decoration("rock_cave", 60).unwrap();
+
+        let tank_term = render(100, 40, &world, None);
+        let tank_text = screen_text(&tank_term);
+        assert!(tank_text.contains('Y'), "driftwood branch should render");
+        assert!(tank_text.contains('|'), "rock cave should render");
+
+        let shop_items = world.shop_items();
+        assert!(shop_items.iter().any(|i| i.category == ShopCategory::Hardscape));
+        for id in [
+            "rock",
+            "flat_slate",
+            "driftwood",
+            "rock_cave",
+            "vallisneria",
+            "amazon_sword",
+            "java_moss",
+            "hornwort",
+        ] {
+            assert!(
+                shop_items.iter().any(|i| i.species_id == id),
+                "shop missing {id}"
+            );
+        }
     }
 
     #[test]

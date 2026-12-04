@@ -12,6 +12,7 @@ pub mod care;
 pub mod config;
 pub mod entities;
 pub mod flora;
+pub mod hardscape;
 pub mod inspect;
 pub mod invertebrates;
 pub mod predation;
@@ -22,12 +23,13 @@ use std::time::Duration;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
-use crate::content::ContentRegistry;
+use crate::content::{ContentRegistry, Zone};
 use crate::sim::breeding::Heart;
 use crate::sim::care::{Bubble, FoodFlake, Notice, Waste};
 use crate::sim::config::SimulationConfig;
-use crate::sim::entities::{ColorVariant, Fish, LifeStage, Obstacle, StepContext};
+use crate::sim::entities::{Activity, ColorVariant, Fish, LifeStage, Obstacle, StepContext};
 use crate::sim::flora::Plant;
+use crate::sim::hardscape::{PH_NEUTRAL, PlacedDecoration};
 use crate::sim::invertebrates::{AlgaePatch, EggClutch, Invertebrate};
 
 /// Simulation ticks per second.
@@ -57,6 +59,12 @@ pub struct World {
     pub temperature: f32,
     /// Water quality, 0.0..=100.0.
     pub water_quality: f32,
+    /// Water pH (neutral ~7.0; driftwood tannins gently soften it).
+    pub ph: f32,
+    /// Dissolved ammonia (NH3) in ppm (0.0..=8.0).
+    pub ammonia: f32,
+    /// Dissolved nitrate (NO3) in ppm (0.0..=80.0).
+    pub nitrate: f32,
     pub config: SimulationConfig,
     pub registry: ContentRegistry,
     pub fish: Vec<Fish>,
@@ -67,6 +75,8 @@ pub struct World {
     /// Snail egg clutches incubating on the glass.
     pub egg_clutches: Vec<EggClutch>,
     pub obstacles: Vec<Obstacle>,
+    /// Placed hardscape & decorations driven by `DecorationDef` in `ContentRegistry`.
+    pub decorations: Vec<PlacedDecoration>,
     /// Living aquatic plants driven by `PlantSpeciesDef` in `ContentRegistry`.
     pub plants: Vec<Plant>,
     /// Food flakes, sinking or settled.
@@ -88,6 +98,8 @@ pub struct World {
     next_invertebrate_id: u64,
     /// Next unique plant id.
     next_plant_id: u64,
+    /// Next unique placed decoration id.
+    next_decor_id: u64,
     /// Tank Points earned passively and spent in the shop.
     pub tank_points: f64,
     /// Column up to which starter flora has been seeded.
@@ -132,6 +144,9 @@ impl World {
             height: 0,
             temperature: TEMP_TARGET,
             water_quality: 100.0,
+            ph: PH_NEUTRAL,
+            ammonia: 0.0,
+            nitrate: 5.0,
             config: config.sanitized(),
             registry,
             fish: Vec::new(),
@@ -139,6 +154,7 @@ impl World {
             algae: Vec::new(),
             egg_clutches: Vec::new(),
             obstacles: Vec::new(),
+            decorations: Vec::new(),
             plants: Vec::new(),
             food: Vec::new(),
             waste: Vec::new(),
@@ -150,6 +166,7 @@ impl World {
             next_fish_id: 1,
             next_invertebrate_id: 1,
             next_plant_id: 1,
+            next_decor_id: 1,
             tank_points: 0.0,
             flora_seeded_to: 0,
             substrate_seed: seed,
@@ -185,6 +202,8 @@ impl World {
         for &(species_id, stage) in STARTER_CLEANERS {
             self.spawn_invertebrate(species_id, stage);
         }
+
+        self.seed_starter_hardscape();
     }
 
     /// Spawn a fish of `species_id` into the tank, returning its id if the species exists.
@@ -236,17 +255,59 @@ impl World {
 
         let mut step_obstacles = self.obstacles.clone();
         step_obstacles.extend(self.overgrowth_obstacles());
-        let ctx = StepContext {
-            tick_rate: self.tick_rate,
-            width: self.width,
-            water_rows: self.water_rows(),
-            water_quality: self.water_quality,
-            config: &self.config,
-            obstacles: &step_obstacles,
-        };
+        let perches = self.resting_perches();
+        let stress_reductions: Vec<f32> = self
+            .fish
+            .iter()
+            .map(|f| self.shelter_stress_reduction_at(f.x, f.y))
+            .collect();
+        let shelter_targets: Vec<Option<(f32, f32)>> = self
+            .fish
+            .iter()
+            .map(|f| {
+                let def = self.registry.species.get(&f.species_id)?;
+                if f.is_alive()
+                    && f.activity == Activity::Idle
+                    && f.forage_target.is_none()
+                    && def.behavior.hides
+                    && self.water_quality < def.stats.min_water_quality
+                {
+                    self.nearest_decoration_cover(f.x, f.y)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let water_rows = self.water_rows();
         let mut deaths = Vec::new();
-        for fish in &mut self.fish {
+        for (idx, fish) in self.fish.iter_mut().enumerate() {
             if let Some(species) = self.registry.species.get(&fish.species_id) {
+                // Shy fish seek out rock caves/hollows when water quality stresses them.
+                if let Some((sx, sy)) = shelter_targets[idx] {
+                    fish.set_wander_target(sx, sy, 4.0);
+                } else if !perches.is_empty()
+                    && fish.is_alive()
+                    && fish.activity == Activity::Idle
+                    && fish.forage_target.is_none()
+                    && fish.hunger < 45.0
+                    && species.movement.zones.contains(&Zone::Bottom)
+                    && self.rng.random_bool(0.008)
+                {
+                    // Bottom-dwellers (like Corydoras) occasionally perch on river rocks / slate.
+                    let (px, py) = perches[self.rng.random_range(0..perches.len())];
+                    fish.set_wander_target(px, py, 6.0);
+                }
+
+                let ctx = StepContext {
+                    tick_rate: self.tick_rate,
+                    width: self.width,
+                    water_rows,
+                    water_quality: self.water_quality,
+                    config: &self.config,
+                    obstacles: &step_obstacles,
+                    stress_reduction: stress_reductions[idx],
+                };
                 let was_alive = fish.is_alive();
                 fish.step(&ctx, species, &mut self.rng);
                 if let (true, Some(cause)) = (was_alive, fish.death) {
@@ -271,6 +332,7 @@ impl World {
         self.resolve_catches();
 
         self.step_care(sim_dt, real_dt);
+        self.step_decorations(sim_dt, real_dt);
         self.step_flora(sim_dt);
         self.step_invertebrates(sim_dt, real_dt);
         self.step_hearts(real_dt);
@@ -311,6 +373,7 @@ impl World {
 
     fn clamp_entities(&mut self) {
         let water = self.water_rows();
+        self.clamp_decorations();
         self.clamp_plants();
         for fish in &mut self.fish {
             let species = self.registry.species.get(&fish.species_id);
