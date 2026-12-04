@@ -1,9 +1,3 @@
----
-title: Untitled
-author: mark
-date: 2026-12-04T17:38:34Z
----
-
 # Custom Content & Modding Guide
 
 Every species, plant, and decoration in `termquarium` is pure data defined in
