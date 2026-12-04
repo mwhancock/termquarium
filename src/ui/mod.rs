@@ -1,6 +1,7 @@
 //! `ratatui` renderer. Reads the [`World`] and draws it; never mutates it.
 
 pub mod builder;
+pub mod radio;
 pub mod sprites;
 
 use ratatui::Frame;
@@ -10,6 +11,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget};
 
+use crate::audio::AudioStatus;
 use crate::content::{FoodKind, Layer, Point};
 use crate::sim::World;
 use crate::sim::config::LightingMode;
@@ -19,6 +21,7 @@ use crate::sim::inspect::{CreatureInfo, Status};
 use crate::sim::invertebrates::ShopCategory;
 use crate::sim::storage::OfflineReport;
 use crate::ui::builder::{BuilderAction, BuilderState, draw_builder};
+use crate::ui::radio::{RadioTuner, draw_radio};
 use crate::ui::sprites::{SpriteAtlas, sprite_origin};
 
 /// Modal overlays. While one is open, it owns `q`/`Esc`.
@@ -32,6 +35,8 @@ pub enum Modal {
     Away,
     /// The tabbed builder (`b`): aquascape, parameters, content packs.
     Builder,
+    /// The internet radio tuner (`r`).
+    Radio,
 }
 
 /// Transient UI state the simulation does not need to know about.
@@ -46,6 +51,10 @@ pub struct UiState {
     pub away: Option<OfflineReport>,
     /// Tab and highlight of [`Modal::Builder`].
     pub builder: BuilderState,
+    /// Band and dial position of [`Modal::Radio`].
+    pub radio: RadioTuner,
+    /// What the sound system is doing, refreshed every frame.
+    pub audio: AudioStatus,
 }
 
 /// Water by day, at dawn/dusk, and at night.
@@ -103,10 +112,19 @@ pub fn draw(frame: &mut Frame, world: &World, ui: &mut UiState) {
     let inner = block.inner(tank_area);
     frame.render_widget(block, tank_area);
     frame.render_widget(Tank { world }, inner);
+    let radio = ui.audio.radio_on().then(|| {
+        let name = ui.audio.station_name.clone().unwrap_or_default();
+        if world.config.audio_enabled {
+            name
+        } else {
+            format!("{name} (muted)")
+        }
+    });
     frame.render_widget(
         Hud {
             world,
             food: world.active_food,
+            radio,
         },
         hud_area,
     );
@@ -124,6 +142,10 @@ pub fn draw(frame: &mut Frame, world: &World, ui: &mut UiState) {
             if let Some(report) = &ui.away {
                 draw_away(frame, world, report);
             }
+        }
+        Some(Modal::Radio) => {
+            let area = frame.area();
+            draw_radio(frame, area, &ui.radio, &ui.audio, &world.config, world.tick);
         }
         Some(Modal::Builder) => {
             draw_builder(frame, inner, world, &mut ui.builder);
@@ -411,6 +433,8 @@ struct Hud<'a> {
     world: &'a World,
     /// The food `f` drops.
     food: FoodKind,
+    /// The station the radio is playing, if it's on.
+    radio: Option<String>,
 }
 
 impl Widget for Hud<'_> {
@@ -547,6 +571,13 @@ impl Widget for Hud<'_> {
                 ),
             ]);
         }
+        if let Some(station) = &self.radio {
+            let name: String = station.chars().take(28).collect();
+            spans.extend([
+                sep.clone(),
+                Span::styled(format!("♪ {name}"), Style::new().fg(Color::LightMagenta)),
+            ]);
+        }
         // The tank clock, coloured by the lights, goes last so a narrow
         // terminal drops it first. Pinned lights show which phase they hold.
         spans.extend([
@@ -589,19 +620,29 @@ impl Widget for Hud<'_> {
             Span::styled(" meds  ", desc_style),
             Span::styled("c", key_style),
             Span::styled(" net  ", desc_style),
-            Span::styled("s", key_style),
-            Span::styled(" shop  ", desc_style),
-            Span::styled("b", key_style),
-            Span::styled(" build  ", desc_style),
-            Span::styled("Tab", key_style),
-            Span::styled(" inspect  ", desc_style),
-            Span::styled("?", meta_key_style),
-            Span::styled(" help  ", desc_style),
-            Span::styled("q", meta_key_style),
-            Span::styled(" quit ", desc_style),
         ];
+        // Where the hints split when they need two rows.
+        let split = key_spans.len();
+        let key_spans = [
+            key_spans,
+            vec![
+                Span::styled("s", key_style),
+                Span::styled(" shop  ", desc_style),
+                Span::styled("b", key_style),
+                Span::styled(" build  ", desc_style),
+                Span::styled("r", key_style),
+                Span::styled(" radio  ", desc_style),
+                Span::styled("Tab", key_style),
+                Span::styled(" inspect  ", desc_style),
+                Span::styled("?", meta_key_style),
+                Span::styled(" help  ", desc_style),
+                Span::styled("q", meta_key_style),
+                Span::styled(" quit ", desc_style),
+            ],
+        ]
+        .concat();
         let keys_right = Line::from(key_spans.clone()).right_aligned();
-        let keys_left = Line::from(key_spans);
+        let keys_left = Line::from(key_spans.clone());
 
         let block = Block::bordered().border_type(BorderType::Rounded);
         let inner = block.inner(area);
@@ -634,17 +675,30 @@ impl Widget for Hud<'_> {
             }
         } else {
             stats.render(row, buf);
-            if inner.height > 1 {
-                keys_left.render(
-                    Rect {
-                        y: inner.y + 1,
-                        ..row
-                    },
-                    buf,
-                );
+            // Hints too wide for one row wrap onto a second when the HUD is
+            // tall enough, so `quit` and friends never fall off the end.
+            let key_rows = if keys_left.width() > usize::from(inner.width) && inner.height > 3 {
+                let (first, second) = key_spans.split_at(split);
+                let mut second = second.to_vec();
+                second.insert(0, Span::raw(" "));
+                vec![Line::from(first.to_vec()), Line::from(second)]
+            } else {
+                vec![keys_left]
+            };
+            let notice_row = 1 + key_rows.len() as u16;
+            for (i, keys) in key_rows.into_iter().enumerate() {
+                if inner.height > 1 + i as u16 {
+                    keys.render(
+                        Rect {
+                            y: inner.y + 1 + i as u16,
+                            ..row
+                        },
+                        buf,
+                    );
+                }
             }
             if let Some(notice) = world.notice()
-                && inner.height > 2
+                && inner.height > notice_row
             {
                 Line::from(Span::styled(
                     format!(" {notice}"),
@@ -652,7 +706,7 @@ impl Widget for Hud<'_> {
                 ))
                 .render(
                     Rect {
-                        y: inner.y + 2,
+                        y: inner.y + notice_row,
                         ..row
                     },
                     buf,
@@ -737,6 +791,18 @@ fn draw_help(frame: &mut Frame) {
         Line::from(vec![
             Span::raw("           ").bold(),
             Span::raw("+ - adjust  r reload content"),
+        ]),
+        Line::from(vec![
+            Span::raw("  r        ").bold(),
+            Span::raw("radio tuner: internet radio by band"),
+        ]),
+        Line::from(vec![
+            Span::raw("   in r    ").bold(),
+            Span::raw("←→ band  ↑↓ tune  Enter play/stop"),
+        ]),
+        Line::from(vec![
+            Span::raw("           ").bold(),
+            Span::raw("+ - volume  b bubbles  m mute all"),
         ]),
         Line::from(vec![
             Span::raw("  Tab      ").bold(),
@@ -1779,6 +1845,15 @@ mod tests {
                     ..Default::default()
                 },
             ),
+            ("radio stopped", radio_ui(AudioStatus::default())),
+            ("radio live", radio_ui(live_status("somafm_groovesalad"))),
+            (
+                "radio no device",
+                radio_ui(AudioStatus {
+                    device: crate::audio::DeviceState::Unavailable("no audio output device".into()),
+                    ..Default::default()
+                }),
+            ),
         ] {
             let after = problem_cells(&render_ui(120, 40, &world, &ui));
             let leaked: HashSet<_> = after.difference(&baseline).copied().collect();
@@ -1800,6 +1875,104 @@ mod tests {
             leaked.is_empty(),
             "inspector popup introduces DarkGray/DIM at {leaked:?}"
         );
+    }
+
+    fn live_status(station_id: &str) -> AudioStatus {
+        let catalog = crate::audio::RadioCatalog::builtin();
+        let station = catalog.get(station_id).unwrap();
+        AudioStatus {
+            device: crate::audio::DeviceState::Ready,
+            radio: crate::audio::RadioState::Live,
+            station_id: Some(station.id.clone()),
+            station_name: Some(station.name.clone()),
+            level: 0.6,
+        }
+    }
+
+    fn radio_ui(audio: AudioStatus) -> UiState {
+        UiState {
+            modal: Some(Modal::Radio),
+            audio,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn radio_tuner_shows_bands_dial_station_and_status() {
+        let size = tank_size(Size::new(100, 40));
+        let world = World::with_seed(size.width, size.height, 3);
+        let text = screen_text(&render_ui(
+            100,
+            40,
+            &world,
+            &radio_ui(live_status("somafm_groovesalad")),
+        ));
+        for expected in [
+            "termquarium radio",
+            "[ LOFI ]",
+            "AMBIENT",
+            "CLASSICAL",
+            "SYNTH",
+            "▲",
+            "88.1 FM",
+            "SomaFM Groove Salad",
+            "Lofi & Chill · 1 of 5",
+            "LIVE",
+            "VOL [",
+            "BUBBLES ON",
+            "Esc close (keeps playing)",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+
+        // Tuned elsewhere while a station plays: the dial says what's on.
+        let mut ui = radio_ui(live_status("somafm_groovesalad"));
+        ui.radio.step(2);
+        let text = screen_text(&render_ui(100, 40, &world, &ui));
+        assert!(text.contains("SomaFM Fluid"), "{text}");
+        assert!(text.contains("♪ SomaFM Groove Salad"), "{text}");
+
+        let mut ui = radio_ui(AudioStatus {
+            radio: crate::audio::RadioState::Error("Station replied HTTP 404".into()),
+            station_id: Some("somafm_groovesalad".into()),
+            station_name: Some("SomaFM Groove Salad".into()),
+            ..Default::default()
+        });
+        ui.radio.index = 0;
+        let text = screen_text(&render_ui(100, 40, &world, &ui));
+        assert!(text.contains("Station replied HTTP 404"), "{text}");
+
+        let text = screen_text(&render_ui(
+            100,
+            40,
+            &world,
+            &radio_ui(AudioStatus::default()),
+        ));
+        assert!(text.contains("STOPPED"));
+    }
+
+    #[test]
+    fn radio_tuner_survives_tiny_terminals() {
+        for (w, h) in [(0, 0), (1, 1), (5, 4), (20, 6), (40, 10), (200, 3)] {
+            let size = tank_size(Size::new(w, h));
+            let world = World::with_seed(size.width, size.height, 4);
+            render_ui(w, h, &world, &radio_ui(live_status("nightride_fm")));
+        }
+    }
+
+    #[test]
+    fn hud_shows_the_playing_station() {
+        let size = tank_size(Size::new(160, 30));
+        let mut world = World::with_seed(size.width, size.height, 5);
+        let ui = UiState {
+            audio: live_status("somafm_dronezone"),
+            ..Default::default()
+        };
+        assert!(screen_text(&render_ui(160, 30, &world, &ui)).contains("♪ SomaFM Drone Zone"));
+        world.config.audio_enabled = false;
+        assert!(screen_text(&render_ui(160, 30, &world, &ui)).contains("(muted)"));
+        let quiet = screen_text(&render_ui(160, 30, &world, &UiState::default()));
+        assert!(!quiet.contains('♪'));
     }
 
     fn builder_on(tab: builder::BuilderTab) -> BuilderState {

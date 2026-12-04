@@ -14,6 +14,7 @@ pub mod chemistry;
 pub mod config;
 pub mod daylight;
 pub mod entities;
+pub mod events;
 pub mod flora;
 pub mod hardscape;
 pub mod inspect;
@@ -36,6 +37,7 @@ pub use crate::sim::chemistry::{TEMP_MAX, TEMP_MIN};
 use crate::sim::chemistry::{comfort_stress, is_bottom_dweller};
 use crate::sim::config::SimulationConfig;
 use crate::sim::entities::{Activity, ColorVariant, Fish, LifeStage, Obstacle, StepContext};
+use crate::sim::events::SoundEvent;
 use crate::sim::flora::Plant;
 use crate::sim::hardscape::{PH_NEUTRAL, PlacedDecoration};
 use crate::sim::invertebrates::{AlgaePatch, EggClutch, Invertebrate};
@@ -107,6 +109,8 @@ pub struct World {
     /// Ticks until medicine can be given again.
     pub medicine_cooldown_ticks: u64,
     notice: Option<Notice>,
+    /// Sound cues waiting for the front end (see [`events`]).
+    sound_events: Vec<SoundEvent>,
     /// Next unique entity id.
     next_fish_id: u64,
     /// Next unique invertebrate id.
@@ -187,6 +191,7 @@ impl World {
             ripple_secs: 0.0,
             medicine_cooldown_ticks: 0,
             notice: None,
+            sound_events: Vec::new(),
             next_fish_id: 1,
             next_invertebrate_id: 1,
             next_plant_id: 1,

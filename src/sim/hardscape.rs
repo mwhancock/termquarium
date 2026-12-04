@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::content::{DecorationDef, Zone};
 use crate::sim::World;
 use crate::sim::care::Bubble;
+use crate::sim::events::SoundEvent;
 
 /// Neutral target pH for unbuffered tap water.
 pub const PH_NEUTRAL: f32 = 7.0;
@@ -378,6 +379,10 @@ impl World {
             }
         }
 
+        for &(_, by) in &new_bubbles {
+            let depth = by / f32::from(water_rows.max(1));
+            self.emit_sound(SoundEvent::AeratorBubble { depth });
+        }
         for (bx, by) in new_bubbles {
             if self.bubbles.len() < 40 {
                 let glyph = if self.rng.random_bool(0.6) { 'o' } else { '°' };

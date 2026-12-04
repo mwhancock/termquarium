@@ -41,24 +41,27 @@
   # ── Outputs ──────────────────────────────────────────────────────────────
 
   outputs =
-    { devshells, ... }:
+    { nixpkgs, devshells, ... }:
     let
       system = "x86_64-linux";
       lib = devshells.lib.${system};
+      pkgs = nixpkgs.legacyPackages.${system};
     in
     {
 
       # ── Development shell ────────────────────────────────────────────────
       #
       # catppuccin-style TUI crate. ratatui renders through crossterm, which
-      # is pure Rust on Linux (termios via libc), so no extra native inputs
-      # are needed beyond what mkRust already brings. Add them to
-      # `extraPackages` here if that stops being true.
+      # is pure Rust on Linux (termios via libc). The default `audio` feature
+      # plays sound through rodio → cpal → ALSA, so the ALSA headers (found
+      # via pkg-config) are the one extra native input. PipeWire and
+      # PulseAudio both serve ALSA clients, so nothing else is needed.
       #
       # Rust version is inherited from ~/dotfiles/devshells/lib/default.nix
       # (currently 1.99.1), which satisfies this crate's `edition = "2024"`.
 
       devShells.${system}.default = lib.mkRust {
+        extraPackages = [ pkgs.alsa-lib ];
         shellHook = ''
           echo "termquarium devshell — cargo $(cargo --version | cut -d' ' -f2)" >&2
         '';

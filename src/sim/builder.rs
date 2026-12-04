@@ -7,7 +7,7 @@
 use crate::content::ContentRegistry;
 use crate::sim::World;
 use crate::sim::chemistry::{HEATER_MAX_C, HEATER_MIN_C, HEATER_STEP_C};
-use crate::sim::config::SimulationConfig;
+use crate::sim::config::{SimulationConfig, step_volume};
 
 /// Simulation speed choices, as multipliers of real time.
 const SPEED_STEPS: &[f32] = &[0.0, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 100.0];
@@ -38,10 +38,16 @@ pub enum Param {
     Predation,
     CatchupCap,
     Lighting,
+    /// Master sound switch.
+    Sound,
+    SoundEffects,
+    BubblerSounds,
+    EffectsVolume,
+    RadioVolume,
 }
 
 impl Param {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 15] = [
         Self::SimulationSpeed,
         Self::TargetTemperature,
         Self::Lighting,
@@ -52,6 +58,11 @@ impl Param {
         Self::BreedingRate,
         Self::Predation,
         Self::CatchupCap,
+        Self::Sound,
+        Self::SoundEffects,
+        Self::BubblerSounds,
+        Self::EffectsVolume,
+        Self::RadioVolume,
     ];
 
     pub fn label(self) -> &'static str {
@@ -66,6 +77,11 @@ impl Param {
             Self::Predation => "Predation",
             Self::CatchupCap => "Offline catch-up cap",
             Self::Lighting => "Lighting",
+            Self::Sound => "Sound (all audio)",
+            Self::SoundEffects => "Sound effects",
+            Self::BubblerSounds => "Air bubbler sounds",
+            Self::EffectsVolume => "Effects volume",
+            Self::RadioVolume => "Radio volume",
         }
     }
 
@@ -82,6 +98,11 @@ impl Param {
             Self::Predation => "Whether predators hunt smaller tankmates.",
             Self::CatchupCap => "Most time simulated after the app was closed.",
             Self::Lighting => "Auto follows the tank clock; others pin the lights.",
+            Self::Sound => "Master mute for effects and radio (also m in the radio, r).",
+            Self::SoundEffects => "Splashes, plops, snips and chimes as you tend the tank.",
+            Self::BubblerSounds => "Soft bubble pops from aerators (also b in the radio, r).",
+            Self::EffectsVolume => "How loud the sound effects play.",
+            Self::RadioVolume => "How loud the radio plays (also + / - in the radio, r).",
         }
     }
 
@@ -94,6 +115,8 @@ impl Param {
                 format!("{v}×")
             }
         };
+        let on_off = |on: bool| if on { "On" } else { "Off" }.to_string();
+        let percent = |v: f32| format!("{:.0}%", v * 100.0);
         match self {
             Self::SimulationSpeed => times(config.simulation_speed),
             Self::TargetTemperature => format!("{:.1} °C", config.target_temperature_c),
@@ -113,6 +136,11 @@ impl Param {
                 h => format!("{h} h"),
             },
             Self::Lighting => config.lighting_mode.label().into(),
+            Self::Sound => on_off(config.audio_enabled),
+            Self::SoundEffects => on_off(config.sfx_enabled),
+            Self::BubblerSounds => on_off(config.bubbler_sfx_enabled),
+            Self::EffectsVolume => percent(config.sfx_volume),
+            Self::RadioVolume => percent(config.radio_volume),
         }
     }
 }
@@ -132,6 +160,15 @@ fn step_f32(value: f32, steps: &[f32], nudge: Nudge) -> f32 {
             .find(|&&s| s < value - EPS)
             .copied()
             .unwrap_or(steps[0]),
+    }
+}
+
+/// A volume nudged one step; `Cycle` wraps from full back to silent.
+fn nudge_volume(volume: f32, nudge: Nudge) -> f32 {
+    match nudge {
+        Nudge::Cycle if volume >= 1.0 - 1e-4 => 0.0,
+        Nudge::Down => step_volume(volume, false),
+        Nudge::Up | Nudge::Cycle => step_volume(volume, true),
     }
 }
 
@@ -188,6 +225,11 @@ impl World {
                     step_u64(c.offline_catchup_cap_hours, CATCHUP_STEPS, nudge);
             }
             Param::Lighting => c.lighting_mode = c.lighting_mode.cycle(nudge != Nudge::Down),
+            Param::Sound => c.audio_enabled = !c.audio_enabled,
+            Param::SoundEffects => c.sfx_enabled = !c.sfx_enabled,
+            Param::BubblerSounds => c.bubbler_sfx_enabled = !c.bubbler_sfx_enabled,
+            Param::EffectsVolume => c.sfx_volume = nudge_volume(c.sfx_volume, nudge),
+            Param::RadioVolume => c.radio_volume = nudge_volume(c.radio_volume, nudge),
         }
     }
 
@@ -307,6 +349,17 @@ mod tests {
         for param in Param::ALL {
             assert!(!param.value_text(&world.config).is_empty());
         }
+
+        world.adjust_param(Param::BubblerSounds, Nudge::Cycle);
+        assert!(!world.config.bubbler_sfx_enabled);
+        world.config.radio_volume = 0.9;
+        world.adjust_param(Param::RadioVolume, Nudge::Up);
+        assert_eq!(world.config.radio_volume, 1.0);
+        world.adjust_param(Param::RadioVolume, Nudge::Cycle);
+        assert_eq!(world.config.radio_volume, 0.0, "Enter wraps to silent");
+        world.adjust_param(Param::EffectsVolume, Nudge::Down);
+        assert!((world.config.sfx_volume - 0.5).abs() < 1e-6);
+        assert_eq!(Param::EffectsVolume.value_text(&world.config), "50%");
     }
 
     #[test]

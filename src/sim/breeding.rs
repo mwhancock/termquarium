@@ -21,6 +21,7 @@ use crate::content::{FishSpeciesDef, ReproductionMode, SocialMode};
 use crate::sim::World;
 use crate::sim::chemistry::STRESS_MAX_TO_BREED;
 use crate::sim::entities::{Activity, ColorVariant, Fish, LifeStage};
+use crate::sim::events::SoundEvent;
 use crate::sim::inspect::creature_name;
 
 /// A fish needs more than this health (0–100) to start courting.
@@ -409,6 +410,7 @@ impl World {
                 "{} & {} spawned {spawned} {species_name} fry",
                 names.0, names.1
             ));
+            self.emit_sound(SoundEvent::Hatch);
         }
     }
 

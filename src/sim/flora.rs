@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::content::{PlantArt, PlantPlacement, PlantSpeciesDef};
 use crate::sim::World;
 use crate::sim::entities::Obstacle;
+use crate::sim::events::SoundEvent;
 use crate::sim::invertebrates::MAX_TANK_POINTS;
 
 /// Roughly one starter plant per this many columns when seeding the tank.
@@ -871,6 +872,7 @@ impl World {
             ),
         };
         self.notify(msg);
+        self.emit_sound(SoundEvent::Trim);
         result
     }
 

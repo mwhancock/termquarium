@@ -83,6 +83,22 @@ pub struct SimulationConfig {
     pub lighting_mode: LightingMode,
     /// Sandbox: the builder places and spawns without spending Tank Points.
     pub free_build: bool,
+    /// Master switch for all sound. Off mutes both the effects and the radio
+    /// (`m` in the radio tuner).
+    pub audio_enabled: bool,
+    /// Procedural sound effects for feeding, water changes and the like.
+    pub sfx_enabled: bool,
+    /// The soft bubble pops from aerators (needs `sfx_enabled` too).
+    pub bubbler_sfx_enabled: bool,
+    /// The radio is switched on: it resumes `last_radio_station_id` at start-up.
+    pub radio_enabled: bool,
+    /// Loudness of the sound effects, `0.0..=1.0`.
+    pub sfx_volume: f32,
+    /// Loudness of the radio, `0.0..=1.0`.
+    pub radio_volume: f32,
+    /// The station the radio dial was last tuned to and played.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_radio_station_id: Option<String>,
 }
 
 impl Default for SimulationConfig {
@@ -100,8 +116,26 @@ impl Default for SimulationConfig {
             target_temperature_c: HEATER_DEFAULT_C,
             lighting_mode: LightingMode::Auto,
             free_build: false,
+            audio_enabled: true,
+            sfx_enabled: true,
+            bubbler_sfx_enabled: true,
+            radio_enabled: false,
+            sfx_volume: 0.6,
+            radio_volume: 0.7,
+            last_radio_station_id: None,
         }
     }
+}
+
+/// Step between volume settings (ten steps from silent to full).
+pub const VOLUME_STEP: f32 = 0.1;
+
+/// `volume` nudged one [`VOLUME_STEP`] up or down, snapped to the step grid
+/// and kept within `0.0..=1.0`.
+pub fn step_volume(volume: f32, up: bool) -> f32 {
+    let steps = (volume.clamp(0.0, 1.0) / VOLUME_STEP).round();
+    let next = if up { steps + 1.0 } else { steps - 1.0 };
+    (next * VOLUME_STEP).clamp(0.0, 1.0)
 }
 
 impl SimulationConfig {
@@ -126,6 +160,13 @@ impl SimulationConfig {
                 default
             }
         };
+        let volume = |v: f32, default: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                default
+            }
+        };
         Self {
             simulation_speed: fix(self.simulation_speed, d.simulation_speed),
             hunger_decay: fix(self.hunger_decay, d.hunger_decay),
@@ -139,6 +180,8 @@ impl SimulationConfig {
             } else {
                 d.target_temperature_c
             },
+            sfx_volume: volume(self.sfx_volume, d.sfx_volume),
+            radio_volume: volume(self.radio_volume, d.radio_volume),
             ..self
         }
     }
@@ -167,7 +210,8 @@ impl SimulationConfig {
         }
         let tmp = path.with_extension("toml.tmp");
         let text = format!(
-            "# termquarium settings. Edited live from the builder (b → Parameters).\n\
+            "# termquarium settings. Edited live from the builder (b → Parameters)\n\
+             # and the radio tuner (r).\n\
              # Missing keys fall back to their defaults.\n{}",
             self.to_toml_string()
         );
@@ -204,6 +248,13 @@ mod tests {
             target_temperature_c: 27.5,
             lighting_mode: LightingMode::Dusk,
             free_build: true,
+            audio_enabled: false,
+            sfx_enabled: false,
+            bubbler_sfx_enabled: false,
+            radio_enabled: true,
+            sfx_volume: 0.3,
+            radio_volume: 0.9,
+            last_radio_station_id: Some("somafm_dronezone".into()),
         };
         let text = config.to_toml_string();
         assert!(
@@ -291,6 +342,37 @@ mod tests {
         std::fs::write(&path, "simulation_speed = \"fast\"").unwrap();
         assert!(SimulationConfig::load(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn older_files_get_audio_defaults_and_volumes_clamp() {
+        let config = SimulationConfig::from_toml_str("simulation_speed = 2.0\n").unwrap();
+        assert!(config.audio_enabled && config.sfx_enabled && config.bubbler_sfx_enabled);
+        assert!(!config.radio_enabled);
+        assert_eq!(config.last_radio_station_id, None);
+        // No station yet: the key is left out rather than written empty.
+        assert!(!config.to_toml_string().contains("last_radio_station_id"));
+
+        let config =
+            SimulationConfig::from_toml_str("sfx_volume = 3.0\nradio_volume = -1.0\n").unwrap();
+        assert_eq!(config.sfx_volume, 1.0);
+        assert_eq!(config.radio_volume, 0.0);
+        let config = SimulationConfig::from_toml_str("sfx_volume = nan\n").unwrap();
+        assert_eq!(config.sfx_volume, SimulationConfig::default().sfx_volume);
+    }
+
+    #[test]
+    fn volume_steps_snap_and_stop_at_the_ends() {
+        assert!((step_volume(0.5, true) - 0.6).abs() < 1e-6);
+        assert!((step_volume(0.5, false) - 0.4).abs() < 1e-6);
+        assert!((step_volume(0.33, true) - 0.4).abs() < 1e-6);
+        assert_eq!(step_volume(1.0, true), 1.0);
+        assert_eq!(step_volume(0.0, false), 0.0);
+        let mut v = 0.0;
+        for _ in 0..10 {
+            v = step_volume(v, true);
+        }
+        assert_eq!(v, 1.0);
     }
 
     #[test]

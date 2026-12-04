@@ -1,3 +1,4 @@
+mod audio;
 #[allow(dead_code)] // Not wired into the app yet.
 mod content;
 mod sim;
@@ -17,12 +18,14 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Size;
 
+use audio::{AudioManager, RadioCatalog};
 use content::{ContentRegistry, FoodKind};
 use sim::World;
 use sim::builder::Nudge;
-use sim::config::{self, SimulationConfig};
+use sim::config::{self, SimulationConfig, step_volume};
 use sim::storage;
 use ui::builder::{BuilderAction, BuilderTab, builder_rows};
+use ui::radio::RadioTuner;
 use ui::{Modal, UiState};
 
 /// Render rate, independent of the simulation tick rate.
@@ -41,6 +44,8 @@ struct App {
     save_path: Option<PathBuf>,
     /// Where settings are saved, or `None` if this session can't save them.
     config_path: Option<PathBuf>,
+    /// Sound effects and radio; silent if there's no sound device.
+    audio: AudioManager,
 }
 
 impl App {
@@ -61,6 +66,10 @@ impl App {
         }
         if self.ui.modal == Some(Modal::Builder) {
             self.handle_builder_key(key.code);
+            return;
+        }
+        if self.ui.modal == Some(Modal::Radio) {
+            self.handle_radio_key(key.code);
             return;
         }
         match (self.ui.modal, key.code) {
@@ -97,6 +106,7 @@ impl App {
             (None, KeyCode::Char('?')) => self.ui.modal = Some(Modal::Help),
             (None, KeyCode::Char('s')) => self.ui.modal = Some(Modal::Shop),
             (None, KeyCode::Char('b')) => self.ui.modal = Some(Modal::Builder),
+            (None, KeyCode::Char('r')) => self.ui.modal = Some(Modal::Radio),
             (None, KeyCode::Char('f')) => {
                 self.world.feed(self.world.active_food);
             }
@@ -189,6 +199,82 @@ impl App {
             },
             _ => {}
         }
+    }
+
+    /// Keys while the radio tuner is open. Closing it leaves the radio
+    /// playing.
+    fn handle_radio_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc | KeyCode::Char('r' | 'q') => self.close_modal(),
+            KeyCode::Right | KeyCode::Tab | KeyCode::Char('l') => {
+                self.ui.radio.switch_band(true);
+                self.audio.dial_click(&self.world.config);
+            }
+            KeyCode::Left | KeyCode::BackTab | KeyCode::Char('h') => {
+                self.ui.radio.switch_band(false);
+                self.audio.dial_click(&self.world.config);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.ui.radio.step(1) {
+                    self.audio.dial_click(&self.world.config);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.ui.radio.step(-1) {
+                    self.audio.dial_click(&self.world.config);
+                }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => self.toggle_radio(),
+            KeyCode::Char(c @ ('+' | '=' | ']' | '-' | '_' | '[')) => {
+                let up = matches!(c, '+' | '=' | ']');
+                let config = &mut self.world.config;
+                config.radio_volume = step_volume(config.radio_volume, up);
+                self.save_config();
+            }
+            KeyCode::Char('b') => {
+                let config = &mut self.world.config;
+                config.bubbler_sfx_enabled = !config.bubbler_sfx_enabled;
+                let state = if config.bubbler_sfx_enabled {
+                    "on"
+                } else {
+                    "off"
+                };
+                self.world.notify(format!("Air bubbler sounds {state}"));
+                self.save_config();
+            }
+            KeyCode::Char('m') => {
+                let config = &mut self.world.config;
+                config.audio_enabled = !config.audio_enabled;
+                let state = if config.audio_enabled {
+                    "Sound on"
+                } else {
+                    "All sound muted"
+                };
+                self.world.notify(state);
+                self.save_config();
+            }
+            _ => {}
+        }
+    }
+
+    /// Play the station under the needle, or switch the radio off if that
+    /// station is already on.
+    fn toggle_radio(&mut self) {
+        let Some(station) = self.ui.radio.selected().cloned() else {
+            return;
+        };
+        let status = self.audio.status();
+        if status.radio_on() && status.station_id.as_deref() == Some(station.id.as_str()) {
+            self.audio.stop_radio();
+            self.world.config.radio_enabled = false;
+            self.world.notify("Radio off");
+        } else {
+            self.audio.play_station(&station);
+            self.world.config.radio_enabled = true;
+            self.world.config.last_radio_station_id = Some(station.id.clone());
+            self.world.notify(format!("Tuning in to {}", station.name));
+        }
+        self.save_config();
     }
 
     fn switch_builder_tab(&mut self, forward: bool) {
@@ -333,6 +419,8 @@ fn run(terminal: &mut Term) -> io::Result<()> {
             ),
         };
     let config_free_build = sim_config.free_build;
+    let (radio_catalog, radio_warnings) = RadioCatalog::load();
+    let radio_tuner = RadioTuner::new(radio_catalog, sim_config.last_radio_station_id.as_deref());
     let restored = storage::restore(
         save_path.as_deref(),
         tank.width,
@@ -343,11 +431,15 @@ fn run(terminal: &mut Term) -> io::Result<()> {
     );
     let mut app = App {
         world: restored.world,
-        ui: UiState::default(),
+        ui: UiState {
+            radio: radio_tuner,
+            ..UiState::default()
+        },
         quit: false,
         save_path: save_path.filter(|_| restored.can_save),
         // Don't overwrite a settings file we couldn't read.
         config_path: config_path.filter(|_| config_warning.is_none()),
+        audio: AudioManager::new(),
     };
     app.world.sync_heater(config_found);
     // The save remembers whether this tank is a Free-Build sandbox; keep
@@ -359,8 +451,26 @@ fn run(terminal: &mut Term) -> io::Result<()> {
         app.ui.away = Some(report);
         app.ui.modal = Some(Modal::Away);
     }
-    if let Some(warning) = restored.warning.or(config_warning) {
+    if let Some(warning) = restored
+        .warning
+        .or(config_warning)
+        .or(radio_warnings.into_iter().next())
+    {
         app.world.notify(warning);
+    }
+    // Nothing that happened before the first frame should make a sound.
+    app.world.drain_sound_events();
+    // Switch the radio back on if it was playing when the tank was closed.
+    if app.world.config.radio_enabled
+        && let Some(station) = app
+            .world
+            .config
+            .last_radio_station_id
+            .as_deref()
+            .and_then(|id| app.ui.radio.catalog.get(id))
+            .cloned()
+    {
+        app.audio.play_station(&station);
     }
 
     // Save on the way out even if the loop failed: the tank itself is fine.
@@ -379,6 +489,7 @@ fn play(terminal: &mut Term, app: &mut App) -> io::Result<()> {
 
     while !app.quit {
         let frame_start = Instant::now();
+        app.ui.audio = app.audio.status();
         terminal.draw(|frame| ui::draw(frame, &app.world, &mut app.ui))?;
 
         // Handle input until this frame's time is up, without blocking past it.
@@ -404,6 +515,10 @@ fn play(terminal: &mut Term, app: &mut App) -> io::Result<()> {
         if ticks == MAX_TICKS_PER_FRAME {
             accumulator = Duration::ZERO;
         }
+
+        // Sounds for whatever happened this frame, from keys or the sim.
+        let events = app.world.drain_sound_events();
+        app.audio.update(&app.world.config, &events);
 
         if last_save.elapsed() >= storage::AUTOSAVE_INTERVAL {
             app.autosave();

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::content::{FoodFit, FoodKind};
 use crate::sim::World;
 use crate::sim::entities::{Facing, valid_bounds};
+use crate::sim::events::SoundEvent;
 use crate::sim::nutrition::{appetite, meal_value};
 
 /// Fish start looking for food above this hunger (0–100).
@@ -322,6 +323,7 @@ impl World {
             (FoodKind::Veggie, _) => format!("{count} veggie wafers"),
         };
         self.notify(format!("Dropped {what}"));
+        self.emit_sound(SoundEvent::FoodDrop);
         count
     }
 
@@ -357,6 +359,7 @@ impl World {
         self.startle_pending = true;
         let after = self.water_quality;
         self.notify(format!("Water change: quality {before:.0}% → {after:.0}%"));
+        self.emit_sound(SoundEvent::WaterChange);
     }
 
     /// Dose the tank with medicine, treating every sick fish.
@@ -383,6 +386,7 @@ impl World {
         }
         self.medicine_cooldown_ticks = MEDICINE_COOLDOWN_SECS * self.tick_rate.max(1) as u64;
         self.notify(format!("Medicine given to {treated} sick fish"));
+        self.emit_sound(SoundEvent::Medicine);
         true
     }
 
@@ -395,6 +399,7 @@ impl World {
             self.notify("Nothing to net out");
         } else {
             self.notify(format!("Netted out {netted} dead fish"));
+            self.emit_sound(SoundEvent::Net);
         }
         netted
     }

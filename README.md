@@ -157,10 +157,13 @@ says about the tank.
   modal shows the time away, births, deaths (including who ate whom), growth,
   fin nips, plant growth and overgrowth, and the water before and after.
 - **Settings** (simulation speed, heater target, hunger/waste/algae/sickness/
-  breeding rates, predation, catch-up cap, lighting mode, free build) are
+  breeding rates, predation, catch-up cap, lighting mode, free build, sound
+  switches and volumes, and the radio station) are
   edited live in the builder and saved to
   `~/.local/share/termquarium/config.toml`. Missing keys fall back to their
   defaults, so a partial or hand-edited file always loads.
+  `separation_scale` (hand-edited only, default `1.0`) sets how much room
+  schooling fish give each other; `0` lets them overlap freely.
 
 ### Building and atmosphere
 - **Builder overlay** (`b`) with three tabs: **Aquascape & Spawn** (place,
@@ -174,6 +177,30 @@ says about the tank.
   it.
 - **Aerator streams**: air stones send up columns of bubbles that grow from
   `.` to `o` to `O` as they rise.
+
+### Sound and radio (optional)
+- **Procedural sound effects**, synthesized in memory (no audio files): a
+  water plop for feeding, a splash and whoosh for water changes, a snip for
+  trimming, soft bloops and chimes for netting and medicine, a warm two-note
+  chime when eggs are laid or fry are born, and a click as the radio dial
+  turns.
+- **Air bubbler ambience**: aerators make sparse, quiet, randomly pitched
+  bubble pops that follow the bubbles they release. They can be switched off
+  on their own (`b` in the radio, or the builder's **Parameters** tab).
+- **Internet radio** (`r`): a retro desk-radio tuner with four bands (Lofi &
+  Chill, Ambient, Classical, Synth & Retro), a dial with a moving needle, a
+  live / buffering / stopped readout, a volume gauge and dancing VU bars. The
+  built-in stations are ad-free streams from SomaFM, Nightride FM, Radio Swiss
+  Classic, WCPE and BR-Klassik. Add your own in
+  `~/.local/share/termquarium/radio.toml` (a commented starter file is written
+  there the first time). Direct MP3, AAC and Ogg streams work, as do `.pls` and
+  `.m3u` playlists; HLS does not. The radio keeps playing when you close the
+  tuner, shows as `♪ Station` in the HUD, and resumes at the next launch if it
+  was on when you quit.
+- **Never in the way**: the sound device is opened on a background thread,
+  streams buffer and decode on their own worker thread, and with no sound
+  device (headless, SSH, no sound server) the tank simply runs silently and
+  the tuner says why.
 
 ### Everything is content
 - Species, plants and decorations are **data**, not code. The built-ins live in
@@ -202,6 +229,23 @@ Run the test suite with:
 cargo test
 ```
 
+Sound is the default `audio` Cargo feature (rodio, symphonia and ureq). On
+Linux it plays through ALSA (PipeWire and PulseAudio both serve ALSA clients),
+so building it needs the ALSA development headers and `pkg-config`
+(`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on
+Arch and Nix). For a silent build with no audio dependencies at all:
+
+```sh
+cargo run --release --no-default-features
+```
+
+One opt-in test streams a real station at zero volume, to check the device,
+the network and the decoder end to end:
+
+```sh
+cargo test live_radio -- --ignored --nocapture
+```
+
 > The included `flake.nix` pins the toolchain for the author's machine and
 > references a local `path:` devshell, so it will not evaluate elsewhere. Plain
 > `cargo` is the portable way to build.
@@ -223,6 +267,7 @@ cargo test
 | `t`              | Trim overgrown plants                            |
 | `s`              | Open the shop (spend Tank Points)                |
 | `b`              | Open the builder (aquascape, settings, content)  |
+| `r`              | Open the radio tuner                             |
 | `Tab`            | Inspect next living creature                     |
 | `Shift+Tab`      | Inspect previous living creature                 |
 | Left click       | Inspect creature under mouse (click open water to close) |
@@ -242,6 +287,11 @@ cargo test
   - On a parameter: `+`/`=`/`.`/`>` step up, `-`/`_`/`,`/`<` step down,
     `Enter`/`Space` cycle.
   - On the **Content Packs** tab: `r` hot-reloads custom content from disk.
+- **Radio tuner (`r`):** `←`/`→`, `Tab`/`Shift+Tab` or `h`/`l` switch band;
+  `↑`/`↓` or `k`/`j` turn the dial; `Enter`/`Space` play the station under the
+  needle (or stop it if it's already playing); `+`/`-` or `]`/`[` radio
+  volume; `b` toggle air bubbler sounds; `m` mute or unmute all sound;
+  `Esc`/`r`/`q` close and leave the radio playing.
 - **Away summary:** `Enter`/`Space`/`q`/`Esc` dismiss.
 
 The inspector card is pinned to the tank's top-left corner.
@@ -323,10 +373,18 @@ docs/
   custom-content.md  Custom content & modding guide (schema, recipes, sprites)
 src/
   main.rs            App: terminal setup, event loop, fixed-timestep stepping
+  audio/
+    mod.rs           AudioManager: non-blocking front end, audio thread that
+                     owns the sound device, silent stand-in without the
+                     `audio` feature
+    sfx.rs           Procedural sound effects (bloops, noise, bells, clicks)
+    radio.rs         Station catalog and radio.toml, stream worker (playlists,
+                     HTTP, symphonia decode, ring buffer), ADTS fix-up
   sim/
     mod.rs           World: tank state, one step() of the whole ecosystem
-    config.rs        Player settings (rates, heater, lighting, free build)
-                     and config.toml load/save
+    config.rs        Player settings (rates, heater, lighting, free build,
+                     sound) and config.toml load/save
+    events.rs        Sound cues queued by the sim for the audio front end
     builder.rs       Builder actions: live parameters, moving/removing
                      hardscape, content hot-reload
     entities.rs      Fish, life stages, colour variants, steering
@@ -356,6 +414,7 @@ src/
     mod.rs           Tank, HUD, inspector, help, shop, feed and "away" modals,
                      lighting tints, aerator bubble streams
     builder.rs       Tabbed builder overlay (List + ListState rows)
+    radio.rs         Radio tuner modal: band switch, dial, readout, VU bars
     sprites.rs       Multi-line ASCII sprite compilation, tinting, rendering
 ```
 

@@ -3,6 +3,12 @@ name = "termquarium"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["audio"]
+# Procedural sound effects and internet radio. Build with
+# `--no-default-features` for a silent binary with no audio dependencies.
+audio = ["dep:rodio", "dep:symphonia", "dep:ureq", "dep:libc"]
+
 [dependencies]
 crossterm = "0.29.0"
 rand = "0.10.4"
@@ -10,3 +16,13 @@ ratatui = "0.30.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 toml = "1.2.3"
+
+# Audio (the `audio` feature).
+rodio = { version = "0.23.0", default-features = false, features = ["playback"], optional = true }
+symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "aac", "ogg", "vorbis"], optional = true }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# Silences ALSA's stderr chatter while the sound device is opened, so it
+# can't scribble over the TUI.
+libc = { version = "0.2", optional = true }

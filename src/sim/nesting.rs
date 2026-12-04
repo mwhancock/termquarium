@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::content::{FishSpeciesDef, ParentalCare, PlantPlacement, ReproductionMode};
 use crate::sim::World;
 use crate::sim::entities::{Activity, ColorVariant, LifeStage};
+use crate::sim::events::SoundEvent;
 use crate::sim::inspect::creature_name;
 
 /// Sim seconds from laying to hatching.
@@ -238,6 +239,7 @@ impl World {
             ""
         };
         self.notify(format!("{} & {} {what}{then}", names.0, names.1));
+        self.emit_sound(SoundEvent::Breeding);
         true
     }
 
@@ -409,6 +411,7 @@ impl World {
                 ""
             };
             self.notify(format!("{hatched} {name} fry hatched{then}"));
+            self.emit_sound(SoundEvent::Hatch);
         } else {
             self.notify(format!("The {name} eggs didn't hatch — the tank is full"));
         }

@@ -754,6 +754,7 @@ impl World {
         }
         // Effects left over from catch-up mean nothing to a returning player.
         self.notice = None;
+        self.sound_events.clear();
         self.hearts.clear();
         self.bubbles.clear();
         self.ripple_secs = 0.0;

@@ -303,9 +303,12 @@ fn aquascape_rows(world: &World) -> Vec<BuilderRow> {
 }
 
 fn parameter_rows(world: &World) -> Vec<BuilderRow> {
-    Param::ALL
-        .iter()
-        .map(|&param| BuilderRow {
+    let mut rows = Vec::new();
+    for &param in &Param::ALL {
+        if param == Param::Sound {
+            rows.push(BuilderRow::heading("── Sound ──"));
+        }
+        rows.push(BuilderRow {
             line: Line::from(vec![
                 Span::styled(
                     format!("{} ", fit(param.label(), 24)),
@@ -318,8 +321,9 @@ fn parameter_rows(world: &World) -> Vec<BuilderRow> {
             ]),
             action: Some(BuilderAction::Param(param)),
             detail: param.help().into(),
-        })
-        .collect()
+        });
+    }
+    rows
 }
 
 /// `built-in` or the custom file's name, coloured to tell them apart.
@@ -563,7 +567,8 @@ mod tests {
             assert!(rows.iter().any(|r| r.action.is_some()), "{tab:?} is empty");
         }
         let params = builder_rows(&world, BuilderTab::Parameters);
-        assert_eq!(params.len(), Param::ALL.len());
+        let actionable = params.iter().filter(|r| r.action.is_some()).count();
+        assert_eq!(actionable, Param::ALL.len());
         assert_eq!(BuilderTab::Content.cycle(true), BuilderTab::Aquascape);
         assert_eq!(BuilderTab::Aquascape.cycle(false), BuilderTab::Content);
     }
