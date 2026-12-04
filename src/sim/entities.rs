@@ -158,6 +158,9 @@ pub struct Flock {
     pub spacing: f32,
     /// Where a bonded mate is, if it is alive.
     pub mate: Option<(f32, f32)>,
+    /// Patrol direction of the lowest-numbered fish in the school, if that
+    /// isn't this one.
+    pub leader_right: Option<bool>,
 }
 
 /// Axis-aligned obstacle in tank coordinates (e.g. a placed decoration)
@@ -228,6 +231,8 @@ const LETHARGY_MAX_SLOWDOWN: f32 = 0.5;
 /// on their centre (`schooling`)...
 const SCHOOL_ALIGN: f32 = 0.75;
 const SCHOOL_COHESION: f32 = 0.55;
+/// Extra forward drive of a patrolling school, as a share of cruising speed.
+const SCHOOL_PATROL: f32 = 0.5;
 /// ...and a loose shoaler (`shoaling`).
 const SHOAL_ALIGN: f32 = 0.2;
 const SHOAL_COHESION: f32 = 0.3;
@@ -444,6 +449,13 @@ pub struct Fish {
     pub contact: Contact,
     wander_target: (f32, f32),
     wander_timer: f32,
+    /// Which way a tight schooler is patrolling the tank.
+    #[serde(default)]
+    patrol_right: bool,
+    /// The wander target was set from outside (shelter, territory, fleeing a
+    /// nest), so it overrides the patrol until it is reached or expires.
+    #[serde(default)]
+    guided: bool,
     bob_phase: f32,
     dart_phase: f32,
 }
@@ -531,6 +543,8 @@ impl Fish {
             contact: Contact::Free,
             wander_target: (x, y),
             wander_timer: 0.0,
+            patrol_right: rng.random_bool(0.5),
+            guided: false,
             bob_phase: rng.random_range(0.0..TAU),
             dart_phase: rng.random_range(0.0..TAU),
         };
@@ -548,6 +562,7 @@ impl Fish {
     pub(crate) fn set_wander_target(&mut self, x: f32, y: f32, timer: f32) {
         self.wander_target = (x, y);
         self.wander_timer = timer;
+        self.guided = true;
     }
 
     pub fn is_alive(&self) -> bool {
@@ -926,12 +941,35 @@ impl Fish {
         let mut desired_vx = (to_x / dist) * cruise * approach;
         let mut desired_vy = (to_y / dist) * cruise * vertical_scale * approach;
 
+        // A tight school patrols the length of the tank rather than heading
+        // for each fish's own spot, which would cancel out across the group.
+        // The wander target still sets its depth.
+        let patrol =
+            (!foraging && !self.guided && species.social.social_mode == SocialMode::TightSchool)
+                .then(|| self.patrol_direction(&ctx.flock, min_x, max_x));
+        if patrol.is_some() {
+            desired_vy = (to_y / 2.0).clamp(-1.0, 1.0) * cruise * vertical_scale;
+        }
+
         // Schooling and shoaling: while just cruising, blend in the group's
         // heading and close on its centre.
         if !foraging {
             let (dvx, dvy) = self.flocking(species, &ctx.flock, cruise);
             desired_vx = desired_vx * self.flock_keep(species, &ctx.flock) + dvx;
             desired_vy = desired_vy * self.flock_keep(species, &ctx.flock) + dvy;
+        }
+        if let Some(dir) = patrol {
+            // Forward drive replaces the horizontal wander. Neighbours still
+            // swimming the other way don't hold back a turn.
+            let heading = if ctx.flock.neighbors > 0 {
+                ctx.flock.heading.0
+            } else {
+                0.0
+            };
+            let agreeing = (heading * dir).max(0.0) * dir;
+            // `flocking` already added the raw heading; swap in the agreeing part.
+            desired_vx += (agreeing - heading) * SCHOOL_ALIGN + dir * cruise * (1.0 - SCHOOL_ALIGN);
+            desired_vx += dir * cruise * SCHOOL_PATROL;
         }
 
         // Keep personal space, again only while just cruising: food and
@@ -1161,6 +1199,32 @@ impl Fish {
         out
     }
 
+    /// `1.0` to patrol rightward, `-1.0` leftward. A schooler follows its
+    /// leader; whoever leads turns back when it or the school nears an end.
+    fn patrol_direction(&mut self, flock: &Flock, min_x: f32, max_x: f32) -> f32 {
+        if let Some(right) = flock.leader_right {
+            self.patrol_right = right;
+        } else {
+            let margin = ((max_x - min_x) * 0.15).clamp(0.5, 8.0);
+            let center = if flock.neighbors > 0 {
+                flock.center.0
+            } else {
+                self.x
+            };
+            if self.x.min(center) < min_x + margin {
+                self.patrol_right = true;
+            } else if self.x.max(center) > max_x - margin {
+                self.patrol_right = false;
+            }
+        }
+        if self.patrol_right { 1.0 } else { -1.0 }
+    }
+
+    /// Which way this fish is patrolling, for its schoolmates to follow.
+    pub(crate) fn patrol_right(&self) -> bool {
+        self.patrol_right
+    }
+
     fn effective_cruise_speed(&mut self, species: &FishSpeciesDef, dt: f32) -> f32 {
         let base = species.movement.speed * self.life_stage.speed_scale();
         match species.movement.locomotion_style {
@@ -1236,6 +1300,7 @@ impl Fish {
         }
 
         self.wander_target = (tx, ty);
+        self.guided = false;
         let (lo, hi) = Gait::of(species.movement.locomotion_style).wander_secs;
         self.wander_timer = rng.random_range(lo..=hi);
     }

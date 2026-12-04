@@ -295,6 +295,7 @@ impl World {
         let own = self.separation_radii(def, fish.life_stage);
         let (mut n, mut cx, mut cy, mut hx, mut hy, mut sx, mut sy) =
             (0u8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut leader = fish.id;
         for other in &self.fish {
             if other.id == fish.id || !other.is_alive() || other.species_id != fish.species_id {
                 continue;
@@ -313,6 +314,10 @@ impl World {
             }
             if d > radius {
                 continue;
+            }
+            if other.id < leader {
+                leader = other.id;
+                flock.leader_right = Some(other.patrol_right());
             }
             n = n.saturating_add(1);
             cx += other.x;
@@ -1282,6 +1287,51 @@ mod tests {
     }
 
     #[test]
+    fn a_neon_school_patrols_from_side_to_side() {
+        for (cols, rows, rock) in [
+            (60, 20, false),
+            (100, 30, false),
+            (180, 45, false),
+            (100, 30, true),
+        ] {
+            let mut world = tank(&[("neon_tetra", 8)]);
+            world.resize(cols, rows);
+            if rock {
+                // A tall obstacle in mid-tank, across the school's depth.
+                world.obstacles.push(crate::sim::entities::Obstacle {
+                    x: 47.0,
+                    y: 9.0,
+                    width: 6.0,
+                    height: 8.0,
+                });
+            }
+            for (k, f) in world.fish.iter_mut().enumerate() {
+                f.x = world.width as f32 * 0.5 + k as f32 - 4.0;
+            }
+            let width = world.width as f32;
+            let (mut side, mut crossings, mut speed, mut spread) = (0i8, 0, 0.0, 0.0);
+            run(&mut world, 6_000, |w| {
+                let x = w.fish.iter().map(|f| f.x).sum::<f32>() / 8.0;
+                let now = if x < width * 0.35 {
+                    -1
+                } else if x > width * 0.65 {
+                    1
+                } else {
+                    side
+                };
+                crossings += i32::from(side != 0 && now != side);
+                side = now;
+                speed += w.fish.iter().map(|f| f.vx.abs()).sum::<f32>() / 8.0;
+                spread += w.fish.iter().map(|f| (f.x - x).abs()).sum::<f32>() / 8.0;
+            });
+            let (speed, spread) = (speed / 6_000.0, spread / 6_000.0);
+            println!("width {width} crossings {crossings} speed {speed:.2} spread {spread:.2}");
+            assert!(crossings >= 6, "only {crossings} crossings");
+            assert!(spread < width * 0.2, "school broke up: {spread}");
+        }
+    }
+
+    #[test]
     fn corys_sift_rest_together_and_gulp_air() {
         let mut world = tank(&[("corydoras_catfish", 4)]);
         let (mut sifted, mut rested, mut gulped, mut group_rest) = (false, false, 0, false);
@@ -1389,14 +1439,21 @@ mod tests {
             f.y = bottom - 5.0;
         }
         let (mut hid, mut reached_cover) = (false, false);
-        run(&mut world, 300, |w| {
-            for f in &w.fish {
-                if f.species_id == "neon_tetra" && matches!(f.activity, Activity::Hiding { .. }) {
-                    hid = true;
-                    reached_cover |= w.in_cover(f.x, f.y);
-                }
+        for _ in 0..300 {
+            // The angelfish shadows them, or they would simply swim past it.
+            if !hid {
+                (world.fish[2].x, world.fish[2].y) = (world.fish[0].x, world.fish[0].y);
             }
-        });
+            run(&mut world, 1, |w| {
+                for f in &w.fish {
+                    if f.species_id == "neon_tetra" && matches!(f.activity, Activity::Hiding { .. })
+                    {
+                        hid = true;
+                        reached_cover |= w.in_cover(f.x, f.y);
+                    }
+                }
+            });
+        }
         assert!(hid, "a tiny school next to an angelfish should hide");
         assert!(reached_cover, "the hiding neons never reached the plants");
 
