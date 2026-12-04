@@ -47,6 +47,9 @@ fn sprite(frames: &[&[&str]]) -> Sprite {
         palette: BTreeMap::new(),
         mask: Vec::new(),
         mirror: true,
+        climb_up_frames: Vec::new(),
+        climb_down_frames: Vec::new(),
+        climb_mask: Vec::new(),
     }
 }
 
@@ -784,7 +787,9 @@ fn custom_content_guide_examples_load_cleanly() {
             decor_n += 1;
             "decor"
         } else {
-            panic!("unexpected TOML block #{idx} without [[species]], [[plant]], or [[decor]]:\n{block}");
+            panic!(
+                "unexpected TOML block #{idx} without [[species]], [[plant]], or [[decor]]:\n{block}"
+            );
         };
         tmp.write(&format!("{dir}/example_{idx}.toml"), block);
     }
@@ -801,4 +806,100 @@ fn custom_content_guide_examples_load_cleanly() {
     assert!(reg.species.get("otocinclus").is_some());
     assert!(reg.plants.get("anubias_barteri").is_some());
     assert!(reg.decor.get("sunken_log").is_some());
+}
+
+#[test]
+fn climbing_frames_are_validated() {
+    let lines = |frames: &[&[&str]]| -> Vec<Vec<String>> {
+        frames
+            .iter()
+            .map(|f| f.iter().map(|l| l.to_string()).collect())
+            .collect()
+    };
+
+    // Omitted climbing frames are fine.
+    let mut def = sample_species();
+    assert!(!def.sprite.has_climb_frames());
+    assert!(def.problems().is_empty(), "{:?}", def.problems());
+
+    // Climbing art on a species that never reaches the glass is unused but
+    // harmless (e.g. a custom override of a built-in climber).
+    def.movement.preferred_zones = vec![SwimZone::Bottom];
+    def.sprite.climb_up_frames = lines(&[&["|^", "|@"]]);
+    assert!(def.problems().is_empty(), "{:?}", def.problems());
+
+    // A well-formed climbing pose on a glass climber.
+    def.movement.preferred_zones = vec![SwimZone::Bottom, SwimZone::GlassWall];
+    def.sprite.climb_down_frames = lines(&[&["|@", "|v"]]);
+    def.sprite.climb_mask = vec!["  ".into(), " g".into()];
+    assert!(def.problems().is_empty(), "{:?}", def.problems());
+    assert_eq!(def.sprite.climb_height(), 2);
+    assert_eq!(def.sprite.climb_width(), 2);
+    assert_eq!(def.sprite.climb_anchor(), Point { x: 0, y: 0 });
+
+    // Mismatched heights, a short mask, an unknown mask key and tabs.
+    def.sprite.climb_down_frames = lines(&[&["|@", "|v", "|v"]]);
+    def.sprite.climb_mask = vec!["z".into()];
+    def.sprite
+        .climb_up_frames
+        .push(vec!["|\t".into(), "|@".into()]);
+    let problems = def.problems().join("\n");
+    for needle in [
+        "`sprite.climb_down_frames[0]` is 3 line(s) tall",
+        "`sprite.climb_mask` has 1 line(s) but the climbing frames are 2 tall",
+        "`sprite.climb_mask` uses 'z'",
+        "`sprite.climb_up_frames[1]` contains control character",
+    ] {
+        assert!(
+            problems.contains(needle),
+            "missing {needle:?} in {problems}"
+        );
+    }
+
+    // Down frames or a climbing mask with no up frames.
+    def.sprite.climb_up_frames.clear();
+    def.sprite.climb_down_frames = lines(&[&["|@"]]);
+    def.sprite.climb_mask = vec![" g".into()];
+    let problems = def.problems().join("\n");
+    assert!(
+        problems.contains("needs `sprite.climb_up_frames`"),
+        "{problems}"
+    );
+    assert!(
+        problems.contains("`sprite.climb_mask` is set"),
+        "{problems}"
+    );
+
+    // Decorations and plants never climb.
+    let mut decor = sample_decoration();
+    decor.sprite.climb_up_frames = lines(&[&["|"]]);
+    let problems = decor.problems().join("\n");
+    assert!(problems.contains("only species that climb"), "{problems}");
+}
+
+#[test]
+fn climbing_frames_parse_from_toml() {
+    let src = r#"
+[[species]]
+id = "bristlenose"
+name = "Bristlenose Pleco"
+class = "fish"
+
+[species.sprite]
+frames = [['<=(o'], ['<=(o']]
+climb_up_frames = [['|o', '|(', '|=', '|^']]
+
+[species.movement]
+locomotion_style = "wall_and_surface_cling"
+preferred_zones = ["bottom", "glass_wall"]
+"#;
+    #[derive(serde::Deserialize)]
+    struct File {
+        species: Vec<FishSpeciesDef>,
+    }
+    let file: File = toml::from_str(src).unwrap();
+    let def = &file.species[0];
+    assert_eq!(def.sprite.climb_height(), 4);
+    assert!(def.sprite.climb_down_frames.is_empty());
+    assert!(def.problems().is_empty(), "{:?}", def.problems());
 }

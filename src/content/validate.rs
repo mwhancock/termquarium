@@ -110,30 +110,7 @@ impl Checker {
             return;
         }
         let height = sprite.height();
-        for (i, frame) in sprite.frames.iter().enumerate() {
-            if frame.is_empty() {
-                self.fail(format!(
-                    "`{field}.frames[{i}]` must contain at least one line"
-                ));
-            } else if frame.len() != height {
-                self.fail(format!(
-                    "`{field}.frames[{i}]` is {} line(s) tall but frame 0 is {height}; all frames must be the same height",
-                    frame.len()
-                ));
-            }
-            if let Some(c) = frame
-                .iter()
-                .flat_map(|l| l.chars())
-                .find(|c| c.is_control())
-            {
-                self.fail(format!(
-                    "`{field}.frames[{i}]` contains control character {c:?}; use spaces, not tabs"
-                ));
-            }
-        }
-        if sprite.frames.iter().flatten().all(|l| l.trim().is_empty()) {
-            self.fail(format!("`{field}.frames` are entirely blank"));
-        }
+        self.frame_set(&format!("{field}.frames"), &sprite.frames, height);
         if sprite.frame_ticks == 0 {
             self.fail(format!("`{field}.frame_ticks` must be at least 1"));
         }
@@ -154,28 +131,115 @@ impl Checker {
                 ));
             }
         }
-        if !sprite.mask.is_empty() {
-            if sprite.mask.len() != height {
+        self.mask(field, "mask", &sprite.mask, "frames", height, sprite);
+        self.climb_frames(field, sprite);
+    }
+
+    /// Check one list of animation frames: each non-empty, `height` lines
+    /// tall, free of control characters, and not all blank.
+    fn frame_set(&mut self, field: &str, frames: &[Vec<String>], height: usize) {
+        for (i, frame) in frames.iter().enumerate() {
+            if frame.is_empty() {
+                self.fail(format!("`{field}[{i}]` must contain at least one line"));
+            } else if frame.len() != height {
                 self.fail(format!(
-                    "`{field}.mask` has {} line(s) but the frames are {height} tall",
-                    sprite.mask.len()
+                    "`{field}[{i}]` is {} line(s) tall but frame 0 is {height}; all frames must be the same height",
+                    frame.len()
                 ));
             }
-            let mut missing: Vec<char> = sprite
-                .mask
+            if let Some(c) = frame
                 .iter()
                 .flat_map(|l| l.chars())
-                .filter(|&c| c != ' ' && !sprite.palette.contains_key(&c.to_string()))
-                .collect();
-            missing.sort_unstable();
-            missing.dedup();
-            if !missing.is_empty() {
-                let list: Vec<String> = missing.iter().map(|c| format!("'{c}'")).collect();
+                .find(|c| c.is_control())
+            {
                 self.fail(format!(
-                    "`{field}.mask` uses {} with no entry in `{field}.palette`",
-                    list.join(", ")
+                    "`{field}[{i}]` contains control character {c:?}; use spaces, not tabs"
                 ));
             }
+        }
+        if !frames.is_empty() && frames.iter().flatten().all(|l| l.trim().is_empty()) {
+            self.fail(format!("`{field}` are entirely blank"));
+        }
+    }
+
+    /// Check a colour mask is `height` lines and only uses palette keys.
+    fn mask(
+        &mut self,
+        field: &str,
+        name: &str,
+        mask: &[String],
+        art: &str,
+        height: usize,
+        sprite: &Sprite,
+    ) {
+        if mask.is_empty() {
+            return;
+        }
+        if mask.len() != height {
+            self.fail(format!(
+                "`{field}.{name}` has {} line(s) but the {art} are {height} tall",
+                mask.len()
+            ));
+        }
+        let mut missing: Vec<char> = mask
+            .iter()
+            .flat_map(|l| l.chars())
+            .filter(|&c| c != ' ' && !sprite.palette.contains_key(&c.to_string()))
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        if !missing.is_empty() {
+            let list: Vec<String> = missing.iter().map(|c| format!("'{c}'")).collect();
+            self.fail(format!(
+                "`{field}.{name}` uses {} with no entry in `{field}.palette`",
+                list.join(", ")
+            ));
+        }
+    }
+
+    /// Check the optional glass-climbing pose: down frames and a climbing
+    /// mask need up frames, and all of it shares one height.
+    fn climb_frames(&mut self, field: &str, sprite: &Sprite) {
+        if !sprite.has_climb_frames() {
+            if !sprite.climb_down_frames.is_empty() {
+                self.fail(format!(
+                    "`{field}.climb_down_frames` needs `{field}.climb_up_frames` as well"
+                ));
+            }
+            if !sprite.climb_mask.is_empty() {
+                self.fail(format!(
+                    "`{field}.climb_mask` is set but there are no `{field}.climb_up_frames`"
+                ));
+            }
+            return;
+        }
+        let height = sprite.climb_height();
+        self.frame_set(
+            &format!("{field}.climb_up_frames"),
+            &sprite.climb_up_frames,
+            height,
+        );
+        self.frame_set(
+            &format!("{field}.climb_down_frames"),
+            &sprite.climb_down_frames,
+            height,
+        );
+        self.mask(
+            field,
+            "climb_mask",
+            &sprite.climb_mask,
+            "climbing frames",
+            height,
+            sprite,
+        );
+    }
+
+    /// Climbing art only means something on a species that climbs the glass.
+    fn no_climb_frames(&mut self, field: &str, sprite: &Sprite) {
+        if sprite.has_climb_frames() || !sprite.climb_down_frames.is_empty() {
+            self.fail(format!(
+                "`{field}` has climbing frames, but only species that climb the glass use them"
+            ));
         }
     }
 
@@ -422,7 +486,9 @@ impl Validate for PlantSpeciesDef {
                     c.fail("`art.stages` must contain at least one stage");
                 }
                 for (i, stage) in art.stages.iter().enumerate() {
-                    c.sprite(&format!("art.stages[{i}]"), stage);
+                    let field = format!("art.stages[{i}]");
+                    c.sprite(&field, stage);
+                    c.no_climb_frames(&field, stage);
                 }
             }
         }
@@ -449,6 +515,7 @@ impl Validate for DecorationDef {
         c.id(&self.id);
         c.name(&self.name);
         c.sprite("sprite", &self.sprite);
+        c.no_climb_frames("sprite", &self.sprite);
         c.points(&self.points, &self.sprite);
         let s = &self.stats;
         c.non_negative("stats.bubbles_per_minute", s.bubbles_per_minute);

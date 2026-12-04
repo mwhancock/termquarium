@@ -10,6 +10,7 @@ use crate::sim::entities::{Activity, ColorVariant, CreatureRef, Fish, LifeStage}
 use crate::sim::invertebrates::Invertebrate;
 use crate::sim::nutrition::POOR_DIET_VARIETY;
 use crate::sim::predation::{invertebrate_is_vulnerable, is_predator};
+use crate::sim::surface::Contact;
 
 /// What a creature is doing, as shown on the inspector card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +162,8 @@ pub struct CreatureInfo {
     pub note: Option<String>,
     pub x: f32,
     pub y: f32,
+    /// The glass or substrate it is clinging to, if any.
+    pub contact: Contact,
 }
 
 const NAME_START: &[&str] = &[
@@ -413,6 +416,7 @@ impl World {
             },
             x: fish.x,
             y: fish.y,
+            contact: fish.contact,
         }
     }
 
@@ -437,6 +441,7 @@ impl World {
                 .flatten(),
             x: inv.x,
             y: inv.y,
+            contact: inv.contact(),
         }
     }
 }

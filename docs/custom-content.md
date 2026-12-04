@@ -130,6 +130,9 @@ Used by `[species.sprite]`, `[[plant.art.stages]]`, and `[decor.sprite]`.
 | `palette` | `Table<String, ColorSpec>` | `{}` | Maps single non-space character keys (e.g. `r = "red"`) to colours for use in `mask`. |
 | `mask` | `Array<String>` | `[]` | Optional colour mask laid over every frame. When non-empty, must have the same line count as `frames[0]`; every non-space character must be a key in `palette`. Spaces keep `color`. |
 | `mirror` | `bool` | `true` | If `true`, auto-mirrors frames, `mask`, and `anchor.x` horizontally when facing left. Set to `false` for non-reversible art (such as text or icons). |
+| `climb_up_frames` | `Array<Array<String>>` | `[]` | **Species only, optional.** Vertical pose for a creature clinging to the side glass, drawn on the **left** glass heading **up**: foot/belly in the left column, head at the top. Mirrored automatically for the right glass (whatever `mirror` says). Same frame rules as `frames`; may differ in size from `frames`. When omitted, a climber keeps its normal `frames` on the glass. See [Glass-climbing art](#glass-climbing-art). |
+| `climb_down_frames` | `Array<Array<String>>` | `[]` | **Optional.** The pose heading **down** the left glass. Needs `climb_up_frames` and must be the same height. When omitted, `climb_up_frames` are flipped top to bottom. |
+| `climb_mask` | `Array<String>` | `[]` | **Optional.** Colour mask for the climbing frames (one line per climbing art line, `palette` keys like `mask`). Flipped and mirrored with the art. Needs `climb_up_frames`. |
 
 #### `Bounds` and `AnchorPoint`
 
@@ -191,8 +194,9 @@ invertebrates.
 - `"surface"` (top 0–15% of water), `"upper"` (10–38%), `"middle"` (30–68%),
   `"lower"` (60–88%), `"bottom"` (78–100%; marks species as a bottom-dweller),
   `"hardscape_surface"` (55–100%, biased toward placed hardscape points),
-  `"glass_wall"` (0–100%, hugs side walls; lets crawling invertebrates climb the
-  left and right glass).
+  `"glass_wall"` (0–100%, hugs side walls; lets crawling invertebrates and
+  fish such as plecos or otocinclus cling to and climb the left and right
+  glass, drawn with their `climb_up_frames` while they're on it).
 
 **`ActivityCycle` values** (tank clock: lights on `08:00–20:00`, dusk `06:30–08:00` and `20:00–21:30`, night `21:30–06:30`):
 - `"diurnal"` — awake by day (`1.0`), winding down at dusk (`0.6`), rests at night (`0.15`).
@@ -660,6 +664,12 @@ anchor = { x = 2, y = 0 }
 color = "gray"
 palette = { s = "dark_gray", b = "light_yellow" }
 mask = ['sssb ']
+# Clinging to the left glass, head up; mirrored and flipped automatically.
+climb_up_frames = [
+  ['(o', '|=', '|=', '/\'],
+  ['(o', '|=', '|=', '\/'],
+]
+climb_mask = [' b', 's ', 's ', '  ']
 
 [species.movement]
 locomotion_style = "wall_and_surface_cling"
@@ -864,6 +874,55 @@ stress_reduction = 0.45
 - **Fish eyes:** Lowercase `'o'` is swapped to `'x'` automatically when a fish
   dies, and corpses fade to a muted grey.
 
+### Glass-climbing art
+
+Any species with `"glass_wall"` in `movement.preferred_zones` can cling to the
+side glass: snails and other crawlers climb it, and fish (plecos, otocinclus,
+hillstream loaches) cling to it while pottering, resting or grazing. A
+horizontal fish sprite stuck to a vertical pane looks wrong, so give these
+species a vertical pose with `climb_up_frames`:
+
+- **Draw it once:** on the **left** glass, heading **up**. Put the foot, belly
+  or suckermouth in the left column (it is drawn in the cell touching the
+  glass) and the head or eyestalks at the top.
+- **Right glass:** the art is mirrored left-to-right using the same character
+  swaps as facing left (`/`↔`\`, `(`↔`)`, …), so the foot hugs the right pane.
+- **Heading down** (moving toward the substrate): `climb_down_frames` if you
+  give them, otherwise `climb_up_frames` flipped top to bottom. Flipping
+  reverses the line order and swaps `^`↔`v`, `/`↔`\`, `A`↔`V`, `M`↔`W`,
+  `m`↔`w`, `n`↔`u`, `'`↔`.` and `` ` ``↔`,`; anything else stays as-is. Draw
+  `climb_down_frames` yourself if the flip doesn't read well (e.g. `_` feet).
+- **Placement is automatic:** the sprite sits flush against the glass (never
+  over the tank border) with its middle row on the creature's position, and
+  is nudged up or down so no row pokes above the waterline or into the
+  gravel. `anchor` doesn't apply to climbing frames.
+- **Optional:** without `climb_up_frames` a climber keeps its normal frames
+  on the glass, still pushed flush against it.
+
+```toml
+[[species]]
+id = "zebra_nerite"
+name = "Zebra Nerite"
+class = "invertebrate"
+
+[species.sprite]
+frames = [['_@/'], ['_@|']]
+palette = { s = "yellow" }
+mask = [' s ']
+climb_up_frames = [['|\', '|@'], ['|^', '|@']]   # foot on the glass, head up
+climb_mask = ['  ', ' s']
+
+[species.movement]
+locomotion_style = "wall_and_surface_cling"
+preferred_zones = ["bottom", "glass_wall"]
+
+[species.breeding]
+reproduction_mode = "none"
+```
+
+On the right glass heading down, the first frame above is drawn as
+`@|` over `\|`.
+
 ### Anchor points & coordinates
 
 - Both `sprite.anchor` and `[[decor.points]]` use **0-indexed `(x, y)`**
@@ -906,6 +965,9 @@ doesn't show up. The table below maps the most frequent mistakes to their fixes:
 | `` `id` "..." may only contain a-z, 0-9, `_` and `-` `` | Uppercase letters, spaces, or punctuation in `id`. | Use lowercase snake_case or kebab-case (e.g. `"cardinal_tetra"`). |
 | `` `sprite.anchor` (x, y) is outside the WxH sprite `` | 1-indexed coordinate (`x == width` or `y == height`). | Remember coordinates are 0-indexed (`0..width-1`, `0..height-1`). |
 | `` `sprite.frames[1]` is N line(s) tall but frame 0 is M `` | Animation frames have different line counts. | Give every frame the same number of strings. |
+| `` `sprite.climb_down_frames[0]` is N line(s) tall but frame 0 is M `` | Climbing frames (up and down together) have different line counts. | Give every climbing frame the same number of strings as `climb_up_frames[0]`. |
+| `` `sprite.climb_down_frames` needs `sprite.climb_up_frames` as well `` | Down frames or `climb_mask` without up frames. | Add `climb_up_frames` (down frames alone are never used). |
+| Climber looks horizontal on the glass | No `climb_up_frames`, or no `"glass_wall"` in `preferred_zones`. | Add both. |
 | `` `diet_profile` lists `flakes` in both `staple_foods` and `tolerated_foods` `` | `[species.diet_profile]` was declared without `staple_foods`, so `staple_foods` defaulted to `["flakes"]`. | Explicitly set `staple_foods = [...]` (without `"flakes"`). |
 | `` `diet_profile` lists `biofilm_algae` but `grazes_tank_algae` is off `` | Listed `"biofilm_algae"` without enabling grazing. | Add `grazes_tank_algae = true` under `[species.diet_profile]`. |
 | `` `social.min_comfort_group_size` is N but `social_mode` is `solitary` `` | Group-size stress set on a non-flocking `social_mode`. | Set `social_mode = "loose_group"` or `"tight_school"`, or set `min_comfort_group_size = 0`. |

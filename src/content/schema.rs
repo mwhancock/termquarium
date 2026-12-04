@@ -202,6 +202,21 @@ pub struct Sprite {
     /// art that only makes sense one way round (e.g. text).
     #[serde(default = "default_true")]
     pub mirror: bool,
+    /// Optional climbing pose for species that cling to the side glass,
+    /// drawn on the **left** glass heading **up**: the foot or belly hugs the
+    /// left edge and the head points to the top. It is mirrored for the
+    /// right glass. When omitted, a climber keeps its normal `frames` on the
+    /// glass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub climb_up_frames: Vec<Vec<String>>,
+    /// Optional climbing pose heading **down** the left glass. When omitted,
+    /// `climb_up_frames` are flipped top to bottom.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub climb_down_frames: Vec<Vec<String>>,
+    /// Colour mask for the climbing frames, one line per climbing art line,
+    /// using `palette` keys like `mask`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub climb_mask: Vec<String>,
 }
 
 fn default_frame_ticks() -> u32 {
@@ -222,6 +237,36 @@ impl Sprite {
     pub fn width(&self) -> usize {
         self.frames
             .iter()
+            .flatten()
+            .map(|l| l.chars().count())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether it has a dedicated pose for clinging to the glass.
+    pub fn has_climb_frames(&self) -> bool {
+        !self.climb_up_frames.is_empty()
+    }
+
+    /// Lines in each climbing frame, or `0` without climbing art.
+    pub fn climb_height(&self) -> usize {
+        self.climb_up_frames.first().map_or(0, Vec::len)
+    }
+
+    /// The climbing-art cell that sits on the creature's position: the
+    /// glass-side column, halfway down.
+    pub fn climb_anchor(&self) -> Point {
+        Point {
+            x: 0,
+            y: (self.climb_height().saturating_sub(1) / 2) as u16,
+        }
+    }
+
+    /// Widest line across the climbing frames, in characters.
+    pub fn climb_width(&self) -> usize {
+        self.climb_up_frames
+            .iter()
+            .chain(&self.climb_down_frames)
             .flatten()
             .map(|l| l.chars().count())
             .max()

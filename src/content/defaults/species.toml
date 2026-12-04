@@ -309,6 +309,10 @@ anchor = { x = 1, y = 0 }
 color = "gray"
 palette = { s = "yellow" }
 mask = [' s ']
+# On the glass: foot against the left pane, head up (mirrored for the right
+# pane, flipped when crawling down).
+climb_up_frames = [['|\', '|@'], ['|^', '|@']]
+climb_mask = ['  ', ' s']
 
 [species.movement]
 locomotion_style = "wall_and_surface_cling"
@@ -418,6 +422,11 @@ anchor = { x = 3, y = 2 }
 color = "#b98a52"
 palette = { o = "light_yellow" }
 mask = ['       ', '     o ', '       ']
+climb_up_frames = [
+  ['|^o ', '|.-.', '|(@)', "|`-'"],
+  ['|^  ', '|.-.', '|(@)', "|`-'"],
+]
+climb_mask = ['  o ', '    ', '    ', '    ']
 
 [species.movement]
 locomotion_style = "wall_and_surface_cling"

@@ -14,6 +14,7 @@ use crate::sim::entities::{ColorVariant, Facing, Fish, LifeStage};
 use crate::sim::flora::Plant;
 use crate::sim::hardscape::{PlacedDecoration, decoration_origin};
 use crate::sim::invertebrates::Invertebrate;
+use crate::sim::surface::{Contact, Heading, WallSide};
 
 /// One visible cell of a compiled sprite frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,70 @@ pub struct CompiledSprite {
     pub left_frames: Vec<SpriteFrame>,
     pub frame_ticks: u32,
     pub base_color: ColorSpec,
+    /// Vertical poses for clinging to the side glass, if the art has them.
+    pub climb: Option<ClimbFrames>,
+}
+
+/// A climber's vertical poses for each wall and heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClimbFrames {
+    pub left_up: Vec<SpriteFrame>,
+    pub left_down: Vec<SpriteFrame>,
+    pub right_up: Vec<SpriteFrame>,
+    pub right_down: Vec<SpriteFrame>,
+}
+
+impl ClimbFrames {
+    /// Compile `sprite`'s climbing art, if it has any.
+    ///
+    /// The art is drawn on the left glass heading up. Heading down uses
+    /// `climb_down_frames`, or the up frames flipped top to bottom; the right
+    /// glass mirrors the left.
+    fn from_sprite(sprite: &Sprite) -> Option<Self> {
+        if !sprite.has_climb_frames() {
+            return None;
+        }
+        let width = sprite.climb_width();
+        let height = sprite.climb_height();
+        let anchor = sprite.climb_anchor();
+        let mask = &sprite.climb_mask;
+        let compile = |frames: &[Vec<String>], mirrored: bool, flipped: bool| -> Vec<SpriteFrame> {
+            frames
+                .iter()
+                .map(|lines| {
+                    let art = FrameArt {
+                        lines,
+                        mask,
+                        width,
+                        height,
+                        anchor,
+                    };
+                    build_frame_from(&art, sprite, mirrored, flipped)
+                })
+                .collect()
+        };
+        let (down, flip_down) = if sprite.climb_down_frames.is_empty() {
+            (&sprite.climb_up_frames, true)
+        } else {
+            (&sprite.climb_down_frames, false)
+        };
+        Some(Self {
+            left_up: compile(&sprite.climb_up_frames, false, false),
+            left_down: compile(down, false, flip_down),
+            right_up: compile(&sprite.climb_up_frames, true, false),
+            right_down: compile(down, true, flip_down),
+        })
+    }
+
+    /// The poses for clinging to `side` while heading `heading`.
+    pub fn frames(&self, side: WallSide, heading: Heading) -> &[SpriteFrame] {
+        match (side, heading) {
+            (WallSide::Left, Heading::Up) => &self.left_up,
+            (WallSide::Left, Heading::Down) => &self.left_down,
+            (WallSide::Right, Heading::Up) => &self.right_up,
+            (WallSide::Right, Heading::Down) => &self.right_down,
+        }
+    }
 }
 
 impl CompiledSprite {
@@ -69,6 +134,7 @@ impl CompiledSprite {
             left_frames,
             frame_ticks,
             base_color: sprite.color,
+            climb: ClimbFrames::from_sprite(sprite),
         }
     }
 
@@ -78,12 +144,59 @@ impl CompiledSprite {
             Facing::Right => &self.right_frames,
             Facing::Left => &self.left_frames,
         };
+        self.pick(frames, tick)
+    }
+
+    /// Select the active frame for a creature with `contact`: its climbing
+    /// pose when it clings to the glass and has one, otherwise its normal
+    /// art for `facing`.
+    pub fn frame_for_contact(
+        &self,
+        contact: Contact,
+        facing: Facing,
+        tick: u64,
+    ) -> Option<&SpriteFrame> {
+        if let (Some(climb), Some((side, heading))) = (&self.climb, contact.wall()) {
+            return self.pick(climb.frames(side, heading), tick);
+        }
+        self.frame(facing, tick)
+    }
+
+    fn pick<'a>(&self, frames: &'a [SpriteFrame], tick: u64) -> Option<&'a SpriteFrame> {
         if frames.is_empty() {
             return None;
         }
         let idx = ((tick / u64::from(self.frame_ticks)) as usize) % frames.len();
         frames.get(idx)
     }
+}
+
+/// Top-left cell of a `size` sprite anchored at `anchor` for a creature at
+/// `(x, y)` with `contact`, kept wholly inside the `width` x `water_rows`
+/// water so no row or column is clipped.
+///
+/// A creature on the glass sits flush against that wall (the tank border is
+/// drawn outside the water area, so column `0` and `width - 1` are the cells
+/// touching the glass).
+pub fn sprite_origin(
+    x: f32,
+    y: f32,
+    contact: Contact,
+    size: (u16, u16),
+    anchor: Point,
+    width: u16,
+    water_rows: u16,
+) -> (i32, i32) {
+    let (w, h) = (i32::from(size.0), i32::from(size.1));
+    let max_origin_x = (i32::from(width) - w).max(0);
+    let max_origin_y = (i32::from(water_rows) - h).max(0);
+    let origin_x = match contact.wall() {
+        Some((WallSide::Left, _)) => 0,
+        Some((WallSide::Right, _)) => max_origin_x,
+        None => (x.round() as i32 - i32::from(anchor.x)).clamp(0, max_origin_x),
+    };
+    let origin_y = (y.round() as i32 - i32::from(anchor.y)).clamp(0, max_origin_y);
+    (origin_x, origin_y)
 }
 
 /// Collection of compiled species, plant, and decoration sprites loaded from a [`ContentRegistry`].
@@ -136,7 +249,9 @@ impl SpriteAtlas {
         if fish.life_stage == LifeStage::Fry {
             return Some(fry_frame(fish.facing, anim_tick, compiled.base_color));
         }
-        compiled.frame(fish.facing, anim_tick).cloned()
+        compiled
+            .frame_for_contact(fish.contact, fish.facing, anim_tick)
+            .cloned()
     }
 
     /// Draw `fish` into `buf` within `area`, clipping safely to `(0..width, 0..water_rows)`.
@@ -157,8 +272,15 @@ impl SpriteAtlas {
             return;
         };
 
-        let origin_x = fish.x.round() as i32 - i32::from(frame.anchor.x);
-        let origin_y = fish.y.round() as i32 - i32::from(frame.anchor.y);
+        let (origin_x, origin_y) = sprite_origin(
+            fish.x,
+            fish.y,
+            fish.contact,
+            (frame.width, frame.height),
+            frame.anchor,
+            width,
+            water_rows,
+        );
         let max_x = i32::from(width);
         let max_y = i32::from(water_rows);
 
@@ -229,15 +351,21 @@ impl SpriteAtlas {
         }
 
         let anim_tick = tick.wrapping_add(inv.anim_offset);
-        let Some(frame) = compiled.frame(inv.facing, anim_tick) else {
+        let contact = inv.contact();
+        let Some(frame) = compiled.frame_for_contact(contact, inv.facing, anim_tick) else {
             return;
         };
-        // Clamp the whole sprite inside the tank so a snail clinging to the
-        // glass is nudged inward instead of being sliced in half.
-        let max_origin_x = (max_x - i32::from(frame.width)).max(0);
-        let max_origin_y = (max_y - i32::from(frame.height)).max(0);
-        let origin_x = (inv.x.round() as i32 - i32::from(frame.anchor.x)).clamp(0, max_origin_x);
-        let origin_y = (inv.y.round() as i32 - i32::from(frame.anchor.y)).clamp(0, max_origin_y);
+        // Keep the whole sprite inside the tank, flush against the glass for
+        // a snail clinging to it, instead of slicing it in half.
+        let (origin_x, origin_y) = sprite_origin(
+            inv.x,
+            inv.y,
+            contact,
+            (frame.width, frame.height),
+            frame.anchor,
+            width,
+            water_rows,
+        );
         for (dy, row) in frame.rows.iter().enumerate() {
             let cy = origin_y + dy as i32;
             if cy < 0 || cy >= max_y {
@@ -455,6 +583,40 @@ pub fn mirror_char(c: char) -> char {
     }
 }
 
+/// Vertically flip an ASCII art character for climbing art heading down.
+pub fn flip_char(c: char) -> char {
+    match c {
+        '^' => 'v',
+        'v' => '^',
+        '/' => '\\',
+        '\\' => '/',
+        'A' => 'V',
+        'V' => 'A',
+        'M' => 'W',
+        'W' => 'M',
+        'm' => 'w',
+        'w' => 'm',
+        'n' => 'u',
+        'u' => 'n',
+        '\'' => '.',
+        '.' => '\'',
+        '`' => ',',
+        ',' => '`',
+        other => other,
+    }
+}
+
+/// One frame of art to compile, with its mask and the size all its frames
+/// are padded to.
+struct FrameArt<'a> {
+    lines: &'a [String],
+    mask: &'a [String],
+    width: usize,
+    height: usize,
+    /// Anchor in the unmirrored, unflipped art.
+    anchor: Point,
+}
+
 fn build_frame(
     lines: &[String],
     width: usize,
@@ -462,13 +624,32 @@ fn build_frame(
     sprite: &Sprite,
     mirrored: bool,
 ) -> SpriteFrame {
+    let art = FrameArt {
+        lines,
+        mask: &sprite.mask,
+        width,
+        height,
+        anchor: sprite.anchor,
+    };
+    build_frame_from(&art, sprite, mirrored, false)
+}
+
+/// Compile `art` using `sprite`'s colours, mirrored left-to-right and/or
+/// flipped top-to-bottom.
+fn build_frame_from(
+    art: &FrameArt<'_>,
+    sprite: &Sprite,
+    mirrored: bool,
+    flipped: bool,
+) -> SpriteFrame {
+    let (width, height) = (art.width, art.height);
     let mut rows = Vec::with_capacity(height);
 
-    for (row_idx, line) in lines.iter().enumerate() {
+    for (row_idx, line) in art.lines.iter().enumerate() {
         let mut chars: Vec<char> = line.chars().collect();
         chars.resize(width, ' ');
 
-        let mut mask_chars: Vec<char> = sprite
+        let mut mask_chars: Vec<char> = art
             .mask
             .get(row_idx)
             .map(|m| m.chars().collect())
@@ -481,6 +662,11 @@ fn build_frame(
                 *ch = mirror_char(*ch);
             }
             mask_chars.reverse();
+        }
+        if flipped {
+            for ch in &mut chars {
+                *ch = flip_char(*ch);
+            }
         }
 
         let mut row = Vec::with_capacity(width);
@@ -502,13 +688,22 @@ fn build_frame(
         }
         rows.push(row);
     }
+    if flipped {
+        rows.reverse();
+    }
 
+    let last_col = width.saturating_sub(1) as u16;
+    let last_row = height.saturating_sub(1) as u16;
     let anchor_x = if mirrored {
-        (width.saturating_sub(1) as u16).saturating_sub(sprite.anchor.x)
+        last_col.saturating_sub(art.anchor.x)
     } else {
-        sprite.anchor.x.min(width.saturating_sub(1) as u16)
+        art.anchor.x.min(last_col)
     };
-    let anchor_y = sprite.anchor.y.min(height.saturating_sub(1) as u16);
+    let anchor_y = if flipped {
+        last_row.saturating_sub(art.anchor.y)
+    } else {
+        art.anchor.y.min(last_row)
+    };
 
     SpriteFrame {
         width: width as u16,
@@ -655,6 +850,7 @@ mod tests {
     use rand::rngs::SmallRng;
 
     use super::*;
+    use crate::sim::invertebrates::Surface;
 
     fn frame_to_strings(frame: &SpriteFrame) -> Vec<String> {
         frame
@@ -787,6 +983,207 @@ mod tests {
             let area = Rect::new(0, 0, 10, 5);
             let mut buf = Buffer::empty(area);
             atlas.draw_fish(&fish, 0, area, 10, 4, &mut buf);
+        }
+    }
+
+    fn wall(side: WallSide, heading: Heading) -> Contact {
+        Contact::Wall { side, heading }
+    }
+
+    fn buffer_rows(buf: &Buffer) -> Vec<String> {
+        let area = buf.area;
+        (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' '))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn climbing_frames_compile_for_each_wall_and_heading() {
+        let reg = ContentRegistry::builtin();
+        let atlas = SpriteAtlas::from_registry(&reg);
+        let mystery = atlas.get("mystery_snail").unwrap();
+        let climb = mystery.climb.as_ref().expect("mystery snail climbs");
+
+        let strings = |side, heading| frame_to_strings(&climb.frames(side, heading)[0]);
+        assert_eq!(
+            strings(WallSide::Left, Heading::Up),
+            vec!["|^o ", "|.-.", "|(@)", "|`-'"]
+        );
+        // Heading down flips the art top to bottom: the head leads downward.
+        assert_eq!(
+            strings(WallSide::Left, Heading::Down),
+            vec!["|,-.", "|(@)", "|'-'", "|vo "]
+        );
+        // The right pane mirrors it, foot against the right-hand glass.
+        assert_eq!(
+            strings(WallSide::Right, Heading::Up),
+            vec![" o^|", ".-.|", "(@)|", "'-`|"]
+        );
+        assert_eq!(
+            strings(WallSide::Right, Heading::Down),
+            vec![".-,|", "(@)|", "'-'|", " ov|"]
+        );
+        // The eye colour follows the art when it is flipped and mirrored.
+        let eye = ColorSpec::Named(NamedColor::LightYellow);
+        assert_eq!(climb.left_up[0].rows[0][2].unwrap().color, eye);
+        assert_eq!(climb.left_down[0].rows[3][2].unwrap().color, eye);
+        assert_eq!(climb.right_up[0].rows[0][1].unwrap().color, eye);
+        // Anchored on the glass-side column, halfway down.
+        assert_eq!(climb.left_up[0].anchor, Point { x: 0, y: 1 });
+        assert_eq!(climb.left_down[0].anchor, Point { x: 0, y: 2 });
+        assert_eq!(climb.right_up[0].anchor, Point { x: 3, y: 1 });
+
+        // Every built-in glass climber has a climbing pose.
+        for def in reg.species.iter().filter(|d| d.movement.climbs_glass()) {
+            assert!(
+                atlas.get(&def.id).unwrap().climb.is_some(),
+                "{} climbs the glass but has no climb frames",
+                def.id
+            );
+        }
+    }
+
+    #[test]
+    fn contact_selects_the_climbing_pose() {
+        let reg = ContentRegistry::builtin();
+        let atlas = SpriteAtlas::from_registry(&reg);
+        let nerite = atlas.get("nerite_snail").unwrap();
+        let pick = |contact, facing| {
+            frame_to_strings(nerite.frame_for_contact(contact, facing, 0).unwrap())
+        };
+
+        assert_eq!(
+            pick(wall(WallSide::Left, Heading::Up), Facing::Right),
+            ["|\\", "|@"]
+        );
+        assert_eq!(
+            pick(wall(WallSide::Left, Heading::Down), Facing::Right),
+            ["|@", "|/"]
+        );
+        assert_eq!(
+            pick(wall(WallSide::Right, Heading::Up), Facing::Left),
+            ["/|", "@|"]
+        );
+        assert_eq!(
+            pick(wall(WallSide::Right, Heading::Down), Facing::Left),
+            ["@|", "\\|"]
+        );
+        // Off the glass it keeps its normal, horizontal art.
+        assert_eq!(pick(Contact::Floor, Facing::Right), ["_@/"]);
+        assert_eq!(pick(Contact::Free, Facing::Left), ["\\@_"]);
+
+        // A species without climbing art falls back to its normal frames.
+        let cory = atlas.get("corydoras_catfish").unwrap();
+        assert!(cory.climb.is_none());
+        assert_eq!(
+            cory.frame_for_contact(wall(WallSide::Left, Heading::Up), Facing::Right, 0),
+            cory.frame(Facing::Right, 0)
+        );
+    }
+
+    #[test]
+    fn sprite_origin_sits_flush_on_the_glass_and_inside_the_water() {
+        let anchor = Point { x: 0, y: 1 };
+        let size = (4, 4);
+        // Left glass: column 0, whatever the anchor position says.
+        let left = wall(WallSide::Left, Heading::Up);
+        assert_eq!(sprite_origin(2.6, 8.0, left, size, anchor, 30, 12), (0, 7));
+        // Right glass: the last column touches the right-hand pane.
+        let right = wall(WallSide::Right, Heading::Down);
+        assert_eq!(
+            sprite_origin(29.0, 8.0, right, size, anchor, 30, 12),
+            (26, 7)
+        );
+        // Multi-line art never pokes out of the top or bottom.
+        assert_eq!(sprite_origin(0.0, 0.0, left, size, anchor, 30, 12), (0, 0));
+        assert_eq!(sprite_origin(0.0, 11.0, left, size, anchor, 30, 12), (0, 8));
+        assert_eq!(
+            sprite_origin(0.0, -9.0, right, size, anchor, 30, 12),
+            (26, 0)
+        );
+        // Free swimmers are clamped too.
+        assert_eq!(
+            sprite_origin(40.0, 50.0, Contact::Free, size, anchor, 30, 12),
+            (26, 8)
+        );
+        // A sprite bigger than the tank is pinned to the top-left.
+        assert_eq!(
+            sprite_origin(5.0, 5.0, right, (40, 20), anchor, 30, 12),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn snail_on_each_wall_draws_flush_and_unclipped() {
+        let reg = ContentRegistry::builtin();
+        let atlas = SpriteAtlas::from_registry(&reg);
+        let def = reg.species.get("mystery_snail").unwrap();
+        let mut rng = SmallRng::seed_from_u64(5);
+        let (width, rows) = (12u16, 8u16);
+        let mut snail = Invertebrate::spawn(1, def, LifeStage::Adult, width, rows, 10, &mut rng);
+        snail.anim_offset = 0;
+
+        let cases = [
+            (
+                Surface::GlassLeft,
+                -1.0,
+                0.0,
+                vec!["|^o ", "|.-.", "|(@)", "|`-'"],
+                0,
+            ),
+            (
+                Surface::GlassLeft,
+                1.0,
+                7.0,
+                vec!["|,-.", "|(@)", "|'-'", "|vo "],
+                4,
+            ),
+            (
+                Surface::GlassRight,
+                -1.0,
+                7.0,
+                vec![" o^|", ".-.|", "(@)|", "'-`|"],
+                4,
+            ),
+            (
+                Surface::GlassRight,
+                1.0,
+                0.0,
+                vec![".-,|", "(@)|", "'-'|", " ov|"],
+                0,
+            ),
+        ];
+        for (surface, dir, y, art, top) in cases {
+            snail.surface = surface;
+            snail.glass_dir = dir;
+            snail.x = if surface == Surface::GlassLeft {
+                0.0
+            } else {
+                11.0
+            };
+            snail.y = y;
+            let area = Rect::new(0, 0, width, rows);
+            let mut buf = Buffer::empty(area);
+            atlas.draw_invertebrate(&snail, 0, area, width, rows, &mut buf);
+            let drawn = buffer_rows(&buf);
+            let left = if surface == Surface::GlassLeft { 0 } else { 8 };
+            for (i, line) in art.iter().enumerate() {
+                let row: String = drawn[top + i].chars().skip(left).take(4).collect();
+                assert_eq!(&row, line, "{surface:?} dir {dir} row {i}: {drawn:?}");
+            }
+            // Nothing spilled onto any other row.
+            for (r, row) in drawn.iter().enumerate() {
+                if !(top..top + 4).contains(&r) {
+                    assert!(
+                        row.trim().is_empty(),
+                        "{surface:?} stray row {r}: {drawn:?}"
+                    );
+                }
+            }
         }
     }
 }

@@ -22,6 +22,7 @@ pub mod nesting;
 pub mod nutrition;
 pub mod predation;
 pub mod storage;
+pub mod surface;
 
 use std::time::Duration;
 

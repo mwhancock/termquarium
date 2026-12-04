@@ -12,6 +12,7 @@ use crate::content::{
 use crate::sim::chemistry::{STRESS_HARMFUL, diet_stress, relax_stress, stress_drain_per_hour};
 use crate::sim::config::SimulationConfig;
 use crate::sim::nutrition::{DEFAULT_VARIETY, DietLog};
+use crate::sim::surface::{CONTACT_REACH, Contact, WallSide};
 
 /// Horizontal direction a fish is facing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +141,9 @@ impl Activity {
         matches!(self, Self::GuardingNest | Self::Territorial { .. })
     }
 }
+
+/// Chance a climber already on the glass picks its next spot on the same pane.
+const STAY_ON_GLASS_CHANCE: f64 = 0.8;
 
 /// What a fish's own kind nearby are doing, gathered by the world each tick
 /// so schooling and shoaling fish can steer with their group.
@@ -435,6 +439,10 @@ pub struct Fish {
     /// The patch a territorial fish has claimed.
     #[serde(default)]
     pub territory: Option<(f32, f32)>,
+    /// The glass or substrate a wall-climbing species is clinging to.
+    /// Always [`Contact::Free`] for species that don't climb the glass.
+    #[serde(default)]
+    pub contact: Contact,
     wander_target: (f32, f32),
     wander_timer: f32,
     bob_phase: f32,
@@ -514,6 +522,7 @@ impl Fish {
             behavior_cooldown: rng.random_range(0.0..=30.0),
             fin_damage: 0.0,
             territory: None,
+            contact: Contact::Free,
             wander_target: (x, y),
             wander_timer: 0.0,
             bob_phase: rng.random_range(0.0..TAU),
@@ -564,6 +573,7 @@ impl Fish {
         }
 
         if self.death.is_some() {
+            self.contact = Contact::Free;
             self.drift_corpse(total_dt, ctx, species);
             return;
         }
@@ -940,11 +950,14 @@ impl Fish {
         let margin_y = (span_y * 0.22).clamp(0.5, 2.5);
         let wall_strength = cruise.max(1.0) * 1.6;
 
-        // Grazing the glass and glass surfing mean going right up to it.
-        let wall_bound = matches!(
+        // Grazing the glass and glass surfing mean going right up to it, as
+        // does a climber heading for a spot on the glass.
+        let wall_bound = (matches!(
             self.activity,
             Activity::Grazing { .. } | Activity::GlassSurfing { .. }
-        ) && self.forage_target.is_none();
+        ) && self.forage_target.is_none())
+            || (species.movement.climbs_glass()
+                && (target.0 <= min_x + CONTACT_REACH || target.0 >= max_x - CONTACT_REACH));
         if span_x > 0.0 && !wall_bound {
             if self.x < min_x + margin_x {
                 let t = ((min_x + margin_x - self.x) / margin_x).clamp(0.0, 1.0);
@@ -1018,6 +1031,28 @@ impl Fish {
         } else if self.vx < -FACING_HYSTERESIS {
             self.facing = Facing::Left;
         }
+
+        self.update_contact(species, (min_x, max_x, min_y, max_y));
+    }
+
+    /// Note which surface a glass-climbing fish is clinging to.
+    ///
+    /// Only routine behaviour (pottering, resting, grazing) clings; a fish
+    /// that is hunting, fleeing or glass surfing is swimming, not climbing.
+    pub(crate) fn update_contact(
+        &mut self,
+        species: &FishSpeciesDef,
+        bounds: (f32, f32, f32, f32),
+    ) {
+        let clings = species.movement.climbs_glass()
+            && self.is_alive()
+            && self.life_stage != LifeStage::Fry
+            && self.activity.is_routine();
+        self.contact = if clings {
+            Contact::detect(self.x, self.y, self.vy, bounds, self.contact)
+        } else {
+            Contact::Free
+        };
     }
 
     /// Speed multiplier for chasing the current goal, `dist` cells away.
@@ -1152,14 +1187,16 @@ impl Fish {
         };
         let mut ty = random_in_range(rng, pref_min_y, pref_max_y);
         match zone {
-            // Hug the side glass.
+            // Make for a spot right on the side glass, to cling there. A
+            // climber already on a pane mostly keeps working along it.
             Some(SwimZone::GlassWall) => {
-                let edge = (span_x * 0.05).min(1.5);
-                tx = if rng.random_bool(0.5) {
-                    min_x + edge
-                } else {
-                    max_x - edge
+                let left = match self.contact.wall() {
+                    Some((side, _)) if rng.random_bool(STAY_ON_GLASS_CHANCE) => {
+                        side == WallSide::Left
+                    }
+                    _ => rng.random_bool(0.5),
                 };
+                tx = if left { min_x } else { max_x };
             }
             // Pick over a rock, a piece of wood or a slate.
             Some(SwimZone::HardscapeSurface) if !hardscape_spots.is_empty() => {
@@ -1570,5 +1607,98 @@ mod tests {
             LifeStage::from_age(LifeStage::Elder.initial_age_ticks(10, &stats), 10, &stats),
             LifeStage::Elder
         );
+    }
+
+    #[test]
+    fn glass_climbing_fish_clings_to_the_nearest_wall() {
+        use crate::sim::surface::{Contact, Heading, WallSide};
+
+        let reg = ContentRegistry::builtin();
+        let mut pleco = reg.species.get("corydoras_catfish").unwrap().clone();
+        pleco.id = "test_pleco".into();
+        pleco.movement.preferred_zones = vec![SwimZone::Bottom, SwimZone::GlassWall];
+        let mut rng = SmallRng::seed_from_u64(4);
+        let mut fish = Fish::spawn(
+            1,
+            &pleco,
+            LifeStage::Adult,
+            ColorVariant::Standard,
+            60,
+            20,
+            10,
+            &mut rng,
+        );
+        let bounds = valid_bounds(60, 20, Some(&pleco), LifeStage::Adult);
+        let (min_x, max_x, _, max_y) = bounds;
+
+        fish.x = min_x;
+        fish.y = 8.0;
+        fish.vy = -0.4;
+        fish.update_contact(&pleco, bounds);
+        assert_eq!(fish.contact.wall(), Some((WallSide::Left, Heading::Up)));
+
+        fish.x = max_x - 0.5;
+        fish.vy = 0.4;
+        fish.update_contact(&pleco, bounds);
+        assert_eq!(fish.contact.wall(), Some((WallSide::Right, Heading::Down)));
+
+        // Holding still on the glass keeps its last heading.
+        fish.vy = 0.0;
+        fish.update_contact(&pleco, bounds);
+        assert_eq!(fish.contact.wall(), Some((WallSide::Right, Heading::Down)));
+
+        fish.x = 30.0;
+        fish.y = max_y;
+        fish.update_contact(&pleco, bounds);
+        assert_eq!(fish.contact, Contact::Floor);
+
+        // Swimming after prey isn't climbing.
+        fish.x = min_x;
+        fish.activity = Activity::Hunting {
+            prey: CreatureRef::Fish(2),
+            secs: 0.0,
+        };
+        fish.update_contact(&pleco, bounds);
+        assert_eq!(fish.contact, Contact::Free);
+
+        // Species that never climb never cling.
+        let cory = reg.species.get("corydoras_catfish").unwrap();
+        fish.activity = Activity::Idle;
+        fish.update_contact(cory, bounds);
+        assert_eq!(fish.contact, Contact::Free);
+    }
+
+    #[test]
+    fn glass_climbing_fish_reaches_and_clings_to_the_glass() {
+        let reg = ContentRegistry::builtin();
+        let cfg = SimulationConfig::default();
+        let mut pleco = reg.species.get("corydoras_catfish").unwrap().clone();
+        pleco.id = "test_pleco".into();
+        pleco.movement.preferred_zones = vec![SwimZone::GlassWall];
+        let ctx = StepContext::new(10, 60, 20, 100.0, &cfg);
+        for seed in 0..6 {
+            let mut rng = SmallRng::seed_from_u64(seed);
+            let mut fish = Fish::spawn(
+                1,
+                &pleco,
+                LifeStage::Adult,
+                ColorVariant::Standard,
+                60,
+                20,
+                10,
+                &mut rng,
+            );
+            let mut on_glass = 0;
+            for _ in 0..6000 {
+                fish.step(&ctx, &pleco, &mut rng);
+                if fish.contact.wall().is_some() {
+                    on_glass += 1;
+                }
+            }
+            assert!(
+                on_glass > 1000,
+                "seed {seed}: only {on_glass} of 6000 ticks on the glass"
+            );
+        }
     }
 }

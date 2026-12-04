@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget};
 
-use crate::content::{FoodKind, Layer};
+use crate::content::{FoodKind, Layer, Point};
 use crate::sim::World;
 use crate::sim::config::LightingMode;
 use crate::sim::daylight::LightPhase;
@@ -19,7 +19,7 @@ use crate::sim::inspect::{CreatureInfo, Status};
 use crate::sim::invertebrates::ShopCategory;
 use crate::sim::storage::OfflineReport;
 use crate::ui::builder::{BuilderAction, BuilderState, draw_builder};
-use crate::ui::sprites::SpriteAtlas;
+use crate::ui::sprites::{SpriteAtlas, sprite_origin};
 
 /// Modal overlays. While one is open, it owns `q`/`Esc`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1128,40 +1128,68 @@ fn draw_away(frame: &mut Frame, world: &World, report: &OfflineReport) {
     );
 }
 
-/// Rows of `(top, bottom)` the selected creature's sprite covers, in water rows.
-fn sprite_rows(world: &World, info: &CreatureInfo) -> (i32, i32) {
-    let y = info.y.round() as i32;
-    let species = world.registry.species.get(&info.species_id);
-    match info.who {
-        CreatureRef::Fish(_) => {
-            let (_, h, _, ay) = sprite_extent(species, info.life_stage);
-            let top = y - i32::from(ay);
-            (top, top + i32::from(h) - 1)
-        }
-        CreatureRef::Invertebrate(_) => {
-            // Mirrors `SpriteAtlas::draw_invertebrate`, which nudges the
-            // sprite fully inside the tank.
-            if info.life_stage == LifeStage::Fry {
-                return (y, y);
-            }
-            let (_, h, _, ay) = sprite_extent(species, info.life_stage);
-            let max_top = (i32::from(world.water_rows()) - i32::from(h)).max(0);
-            let top = (y - i32::from(ay)).clamp(0, max_top);
-            (top, top + i32::from(h) - 1)
-        }
+/// Cells `(left, top, right, bottom)` the selected creature's sprite
+/// covers, in water coordinates of a `width` x `water_rows` tank. Mirrors
+/// the placement in `SpriteAtlas::draw_fish` and `draw_invertebrate`.
+fn sprite_box(
+    world: &World,
+    info: &CreatureInfo,
+    width: u16,
+    water_rows: u16,
+) -> (i32, i32, i32, i32) {
+    if matches!(info.who, CreatureRef::Invertebrate(_)) && info.life_stage == LifeStage::Fry {
+        // Drawn as a single glyph.
+        let (x, y) = (info.x.round() as i32, info.y.round() as i32);
+        return (x, y, x, y);
     }
+    let species = world.registry.species.get(&info.species_id);
+    let (w, h, anchor) = match species {
+        Some(def)
+            if info.contact.wall().is_some()
+                && info.life_stage != LifeStage::Fry
+                && def.sprite.has_climb_frames() =>
+        {
+            (
+                def.sprite.climb_width() as u16,
+                def.sprite.climb_height() as u16,
+                def.sprite.climb_anchor(),
+            )
+        }
+        _ => {
+            let (w, h, ax, ay) = sprite_extent(species, info.life_stage);
+            (w, h, Point { x: ax, y: ay })
+        }
+    };
+    let (left, top) = sprite_origin(
+        info.x,
+        info.y,
+        info.contact,
+        (w, h),
+        anchor,
+        width,
+        water_rows,
+    );
+    (left, top, left + i32::from(w) - 1, top + i32::from(h) - 1)
 }
 
 /// A small `▼` (or `▲` when there's no room above) pointing at the selection.
 fn draw_selection_marker(buf: &mut Buffer, tank: Rect, world: &World, info: &CreatureInfo) {
-    let water = i32::from(world.water_rows().min(tank.height));
+    let water = world.water_rows().min(tank.height);
+    let width = tank.width.min(world.width);
+    let (left, top, right, bottom) = sprite_box(world, info, width, water);
     let x = info.x.round() as i32;
-    let (top, bottom) = sprite_rows(world, info);
+    // A climber is drawn flush against the glass, wherever its anchor is.
+    let x = if info.contact.wall().is_some() {
+        x.clamp(left, right.max(left))
+    } else {
+        x
+    };
     let (y, glyph) = if top > 0 {
         (top - 1, '▼')
     } else {
         (bottom + 1, '▲')
     };
+    let water = i32::from(water);
     if (0..i32::from(tank.width)).contains(&x)
         && (0..water).contains(&y)
         && let Some(cell) = buf.cell_mut((tank.x + x as u16, tank.y + y as u16))

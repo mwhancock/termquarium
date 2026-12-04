@@ -35,6 +35,7 @@ use crate::sim::chemistry::{
 };
 use crate::sim::entities::{ColorVariant, Facing, LifeStage, Pace};
 use crate::sim::nutrition::{appetite, meal_value};
+use crate::sim::surface::{Contact, Heading, WallSide};
 
 /// Most algae cells the tank will hold at once.
 pub const MAX_ALGAE: usize = 80;
@@ -315,6 +316,28 @@ impl Invertebrate {
         !self.dead
     }
 
+    /// The surface this creature is on, with its heading if it is on the
+    /// glass (`glass_dir < 0` is climbing up).
+    pub fn contact(&self) -> Contact {
+        let heading = if self.glass_dir < 0.0 {
+            Heading::Up
+        } else {
+            Heading::Down
+        };
+        match self.surface {
+            Surface::Floor if self.airborne => Contact::Free,
+            Surface::Floor => Contact::Floor,
+            Surface::GlassLeft => Contact::Wall {
+                side: WallSide::Left,
+                heading,
+            },
+            Surface::GlassRight => Contact::Wall {
+                side: WallSide::Right,
+                heading,
+            },
+        }
+    }
+
     /// Glyph for a freshly hatched baby, drawn instead of the full sprite.
     pub fn baby_glyph(&self) -> char {
         match self.kind {
@@ -498,8 +521,8 @@ impl Invertebrate {
                         }
                     }
                 };
-                let dir = if dir == 0.0 { 1.0 } else { dir };
                 self.vx = dir * speed;
+                self.vy = 0.0;
                 self.x += self.vx * dt;
                 self.y = bottom;
                 if max_x <= 0.0 {
@@ -541,7 +564,9 @@ impl Invertebrate {
                 {
                     self.glass_dir = (ty - self.y).signum();
                 }
-                self.y = (self.y + self.glass_dir * speed * dt).clamp(0.0, bottom);
+                self.vx = 0.0;
+                self.vy = self.glass_dir * speed;
+                self.y = (self.y + self.vy * dt).clamp(0.0, bottom);
                 if self.y <= 0.0 {
                     self.glass_dir = 1.0;
                 } else if self.y >= bottom {
@@ -1686,5 +1711,84 @@ mod tests {
             InvertebrateKind::Snail,
             "a non-hopping invertebrate crawls"
         );
+    }
+
+    #[test]
+    fn climbing_snail_tracks_wall_and_heading() {
+        use crate::sim::surface::{Contact, Heading, WallSide};
+
+        let reg = ContentRegistry::builtin();
+        let def = reg.species.get("nerite_snail").unwrap();
+        let mut rng = <SmallRng as rand::SeedableRng>::seed_from_u64(9);
+        let (width, rows) = (20u16, 10u16);
+        let mut snail = Invertebrate::spawn(1, def, LifeStage::Adult, width, rows, 10, &mut rng);
+
+        // Crawling left along the floor until it reaches the left glass.
+        snail.surface = Surface::Floor;
+        snail.x = 1.0;
+        snail.y = 9.0;
+        snail.vx = -0.2;
+        snail.target = None;
+        assert_eq!(snail.contact(), Contact::Floor);
+        for _ in 0..200 {
+            snail.crawl_snail(0.5, 0.5, 19.0, 9.0, true);
+            if snail.surface != Surface::Floor {
+                break;
+            }
+        }
+        assert_eq!(snail.surface, Surface::GlassLeft);
+        assert_eq!(
+            snail.contact(),
+            Contact::Wall {
+                side: WallSide::Left,
+                heading: Heading::Up
+            }
+        );
+
+        // Climbing up: it is moving toward the waterline.
+        snail.crawl_snail(0.5, 0.5, 19.0, 9.0, true);
+        assert!(snail.vy < 0.0);
+        assert_eq!(snail.x, 0.0);
+
+        // At the waterline it turns and heads back down.
+        for _ in 0..200 {
+            snail.crawl_snail(0.5, 0.5, 19.0, 9.0, true);
+            if snail.y <= 0.0 {
+                break;
+            }
+        }
+        snail.crawl_snail(0.5, 0.5, 19.0, 9.0, true);
+        assert!(snail.vy > 0.0);
+        assert_eq!(
+            snail.contact().wall(),
+            Some((WallSide::Left, Heading::Down))
+        );
+
+        // The right glass, and a snail that has left the glass for the floor.
+        snail.surface = Surface::GlassRight;
+        snail.glass_dir = -1.0;
+        assert_eq!(snail.contact().wall(), Some((WallSide::Right, Heading::Up)));
+        for _ in 0..200 {
+            snail.glass_dir = 1.0;
+            snail.crawl_snail(0.5, 0.5, 19.0, 9.0, true);
+            if snail.surface == Surface::Floor {
+                break;
+            }
+        }
+        assert_eq!(snail.contact(), Contact::Floor);
+    }
+
+    #[test]
+    fn hopping_shrimp_is_not_on_a_surface() {
+        use crate::sim::surface::Contact;
+
+        let reg = ContentRegistry::builtin();
+        let def = reg.species.get("cherry_shrimp").unwrap();
+        let mut rng = <SmallRng as rand::SeedableRng>::seed_from_u64(2);
+        let mut shrimp = Invertebrate::spawn(1, def, LifeStage::Adult, 20, 10, 10, &mut rng);
+        shrimp.airborne = true;
+        assert_eq!(shrimp.contact(), Contact::Free);
+        shrimp.airborne = false;
+        assert_eq!(shrimp.contact(), Contact::Floor);
     }
 }
