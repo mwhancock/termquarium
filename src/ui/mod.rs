@@ -839,13 +839,61 @@ mod tests {
         world: &World,
         modal: Option<Modal>,
     ) -> Terminal<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let ui = UiState {
             modal,
             ..Default::default()
         };
-        terminal.draw(|f| draw(f, world, &ui)).unwrap();
+        render_ui(width, height, world, &ui)
+    }
+
+    fn render_ui(width: u16, height: u16, world: &World, ui: &UiState) -> Terminal<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| draw(f, world, ui)).unwrap();
         terminal
+    }
+
+    fn away_ui(report: OfflineReport) -> UiState {
+        UiState {
+            modal: Some(Modal::Away),
+            away: Some(report),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn away_summary_lists_what_happened() {
+        let size = tank_size(Size::new(100, 40));
+        let mut world = World::with_seed(size.width, size.height, 5);
+        let mut report = world.catch_up(std::time::Duration::from_secs(30 * 3600));
+        report.births = vec![("Mystery Snail".into(), 5)];
+        report.deaths = (1..=6).map(|i| format!("Fish {i} the guppy (old age)")).collect();
+        let terminal = render_ui(100, 40, &world, &away_ui(report));
+        let text = screen_text(&terminal);
+        for expected in [
+            "While you were away",
+            "Away for 1d 6h",
+            "caught up on the last 1d 0h",
+            "5 \u{d7} mystery snail",
+            "Fish 1 the guppy (old age)",
+            "+2 more",
+            "Plants",
+            "Algae",
+            "Water",
+            "TP",
+            "Enter / Esc to continue",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn away_summary_survives_tiny_terminals() {
+        for (w, h) in [(0, 0), (1, 1), (2, 2), (10, 5), (30, 8), (200, 3)] {
+            let size = tank_size(Size::new(w, h));
+            let mut world = World::with_seed(size.width, size.height, 12);
+            let report = world.catch_up(std::time::Duration::from_secs(3600));
+            render_ui(w, h, &world, &away_ui(report));
+        }
     }
 
     #[test]
