@@ -1,0 +1,6 @@
+# Build output
+/target
+
+# direnv / nix flake scratch
+/.direnv/
+/result
