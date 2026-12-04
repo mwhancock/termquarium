@@ -21,7 +21,7 @@ use crate::sim::inspect::{CreatureInfo, Status};
 use crate::sim::invertebrates::ShopCategory;
 use crate::sim::storage::OfflineReport;
 use crate::ui::builder::{BuilderAction, BuilderState, draw_builder};
-use crate::ui::radio::{RadioTuner, draw_radio};
+use crate::ui::radio::{MiniTuner, RadioTuner, draw_radio};
 use crate::ui::sprites::{SpriteAtlas, sprite_origin};
 
 /// Modal overlays. While one is open, it owns `q`/`Esc`.
@@ -125,6 +125,12 @@ pub fn draw(frame: &mut Frame, world: &World, ui: &mut UiState) {
             world,
             food: world.active_food,
             radio,
+            dock: world.config.tuner_docked.then_some(MiniTuner {
+                tuner: &ui.radio,
+                status: &ui.audio,
+                config: &world.config,
+                tick: world.tick,
+            }),
         },
         hud_area,
     );
@@ -435,6 +441,8 @@ struct Hud<'a> {
     food: FoodKind,
     /// The station the radio is playing, if it's on.
     radio: Option<String>,
+    /// The compact tuner, if it's docked.
+    dock: Option<MiniTuner<'a>>,
 }
 
 impl Widget for Hud<'_> {
@@ -457,6 +465,88 @@ impl Widget for Hud<'_> {
         let alive = world.fish.iter().filter(|f| f.is_alive()).count();
         let sick = world.fish.iter().filter(|f| f.is_sick()).count();
         let dead = world.fish.len() - alive;
+
+        let key_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        let meta_key_style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+        let desc_style = Style::new().fg(Color::Gray);
+        let key_spans = vec![
+            Span::styled(" f", key_style),
+            Span::styled(" feed ", desc_style),
+            Span::styled(
+                self.food.short_name(),
+                Style::new()
+                    .fg(food_color(self.food))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ", desc_style),
+            Span::styled("F", key_style),
+            Span::styled(" foods  ", desc_style),
+            Span::styled("+/-", key_style),
+            Span::styled(" heat  ", desc_style),
+            Span::styled("w", key_style),
+            Span::styled(" water  ", desc_style),
+            Span::styled("t", key_style),
+            Span::styled(" trim  ", desc_style),
+            Span::styled("m", key_style),
+            Span::styled(" meds  ", desc_style),
+            Span::styled("c", key_style),
+            Span::styled(" net  ", desc_style),
+        ];
+        // Where the hints split when they need two rows.
+        let split = key_spans.len();
+        let key_spans = [
+            key_spans,
+            vec![
+                Span::styled("s", key_style),
+                Span::styled(" shop  ", desc_style),
+                Span::styled("b", key_style),
+                Span::styled(" build  ", desc_style),
+                Span::styled("r", key_style),
+                Span::styled(" radio  ", desc_style),
+                Span::styled("Tab", key_style),
+                Span::styled(" inspect  ", desc_style),
+                Span::styled("?", meta_key_style),
+                Span::styled(" help  ", desc_style),
+                Span::styled("q", meta_key_style),
+                Span::styled(" quit ", desc_style),
+            ],
+        ]
+        .concat();
+        let keys_right = Line::from(key_spans.clone()).right_aligned();
+        let keys_left = Line::from(key_spans.clone());
+
+        // Hints split over two rows, with the second row indented.
+        let (first, second) = key_spans.split_at(split);
+        let first = Line::from(first.to_vec());
+        let mut second = second.to_vec();
+        second.insert(0, Span::raw(" "));
+        let second = Line::from(second);
+
+        let block = Block::bordered().border_type(BorderType::Rounded);
+        let inner = block.inner(area);
+        // The docked tuner sits right of the rows under the stats, always
+        // leaving the notice a full-width row below it where there is one.
+        let dock_rows: u16 = match inner.height {
+            0..=2 => 0,
+            3 => 1,
+            _ => 2,
+        };
+        // What the hints need beside it: one row each way when short.
+        let hints_width = if dock_rows == 2 {
+            first.width().max(second.width())
+        } else {
+            keys_left.width()
+        };
+        let docked = self.dock.is_some()
+            && dock_rows > 0
+            && usize::from(inner.width) >= hints_width + usize::from(MiniTuner::width(dock_rows));
+        let dock_rows = if docked { dock_rows } else { 0 };
+        let dock_width = if docked {
+            MiniTuner::width(dock_rows)
+        } else {
+            0
+        };
+        let left_width = inner.width - dock_width;
 
         let label_style = Style::new().fg(Color::Gray);
         let value_style = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
@@ -571,7 +661,8 @@ impl Widget for Hud<'_> {
                 ),
             ]);
         }
-        if let Some(station) = &self.radio {
+        // The docked tuner already says what's on.
+        if let Some(station) = self.radio.as_ref().filter(|_| !docked) {
             let name: String = station.chars().take(28).collect();
             spans.extend([
                 sep.clone(),
@@ -595,57 +686,15 @@ impl Widget for Hud<'_> {
         ]);
         let stats = Line::from(spans);
 
-        let key_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
-        let meta_key_style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
-        let desc_style = Style::new().fg(Color::Gray);
-        let key_spans = vec![
-            Span::styled(" f", key_style),
-            Span::styled(" feed ", desc_style),
-            Span::styled(
-                self.food.short_name(),
-                Style::new()
-                    .fg(food_color(self.food))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  ", desc_style),
-            Span::styled("F", key_style),
-            Span::styled(" foods  ", desc_style),
-            Span::styled("+/-", key_style),
-            Span::styled(" heat  ", desc_style),
-            Span::styled("w", key_style),
-            Span::styled(" water  ", desc_style),
-            Span::styled("t", key_style),
-            Span::styled(" trim  ", desc_style),
-            Span::styled("m", key_style),
-            Span::styled(" meds  ", desc_style),
-            Span::styled("c", key_style),
-            Span::styled(" net  ", desc_style),
-        ];
-        // Where the hints split when they need two rows.
-        let split = key_spans.len();
-        let key_spans = [
-            key_spans,
-            vec![
-                Span::styled("s", key_style),
-                Span::styled(" shop  ", desc_style),
-                Span::styled("b", key_style),
-                Span::styled(" build  ", desc_style),
-                Span::styled("r", key_style),
-                Span::styled(" radio  ", desc_style),
-                Span::styled("Tab", key_style),
-                Span::styled(" inspect  ", desc_style),
-                Span::styled("?", meta_key_style),
-                Span::styled(" help  ", desc_style),
-                Span::styled("q", meta_key_style),
-                Span::styled(" quit ", desc_style),
-            ],
-        ]
-        .concat();
-        let keys_right = Line::from(key_spans.clone()).right_aligned();
-        let keys_left = Line::from(key_spans.clone());
-
-        let block = Block::bordered().border_type(BorderType::Rounded);
-        let inner = block.inner(area);
+        // Too small for the dock: a badge on the bottom border, which holds
+        // no other text.
+        let block = match self.dock.as_ref().filter(|_| !docked) {
+            Some(dock) => match dock.badge(inner.width) {
+                Some(badge) => block.title_bottom(badge.right_aligned()),
+                None => block,
+            },
+            None => block,
+        };
         block.render(area, buf);
         if inner.height == 0 {
             return;
@@ -655,63 +704,51 @@ impl Widget for Hud<'_> {
         // place key hints on the second HUD row so they remain visible on
         // narrower terminals.
         let one_line = inner.width as usize >= stats.width() + keys_right.width();
-        if one_line {
+        // Rows under the stats that hold key hints.
+        let key_rows = if one_line {
             keys_right.render(row, buf);
-            stats.render(row, buf);
-            if let Some(notice) = world.notice()
-                && inner.height > 1
-            {
-                Line::from(Span::styled(
-                    format!(" {notice}"),
-                    Style::new().fg(Color::White).add_modifier(Modifier::ITALIC),
-                ))
-                .render(
-                    Rect {
-                        y: inner.y + 1,
-                        ..row
-                    },
-                    buf,
-                );
-            }
-        } else {
-            stats.render(row, buf);
+            vec![]
+        } else if keys_left.width() > usize::from(left_width) && inner.height > 3 {
             // Hints too wide for one row wrap onto a second when the HUD is
             // tall enough, so `quit` and friends never fall off the end.
-            let key_rows = if keys_left.width() > usize::from(inner.width) && inner.height > 3 {
-                let (first, second) = key_spans.split_at(split);
-                let mut second = second.to_vec();
-                second.insert(0, Span::raw(" "));
-                vec![Line::from(first.to_vec()), Line::from(second)]
-            } else {
-                vec![keys_left]
-            };
-            let notice_row = 1 + key_rows.len() as u16;
-            for (i, keys) in key_rows.into_iter().enumerate() {
-                if inner.height > 1 + i as u16 {
-                    keys.render(
-                        Rect {
-                            y: inner.y + 1 + i as u16,
-                            ..row
-                        },
-                        buf,
-                    );
-                }
-            }
-            if let Some(notice) = world.notice()
-                && inner.height > notice_row
-            {
-                Line::from(Span::styled(
-                    format!(" {notice}"),
-                    Style::new().fg(Color::White).add_modifier(Modifier::ITALIC),
-                ))
-                .render(
+            vec![first, second]
+        } else {
+            vec![keys_left]
+        };
+        stats.render(row, buf);
+        let notice_row = 1 + (key_rows.len() as u16).max(dock_rows);
+        for (i, keys) in (1..).zip(key_rows) {
+            if i < inner.height {
+                keys.render(
                     Rect {
-                        y: inner.y + notice_row,
+                        y: inner.y + i,
+                        width: left_width,
                         ..row
                     },
                     buf,
                 );
             }
+        }
+        if let Some(dock) = self.dock.as_ref().filter(|_| docked) {
+            dock.render(
+                Rect::new(inner.x + left_width, inner.y + 1, dock_width, dock_rows),
+                buf,
+            );
+        }
+        if let Some(notice) = world.notice()
+            && inner.height > notice_row
+        {
+            Line::from(Span::styled(
+                format!(" {notice}"),
+                Style::new().fg(Color::White).add_modifier(Modifier::ITALIC),
+            ))
+            .render(
+                Rect {
+                    y: inner.y + notice_row,
+                    ..row
+                },
+                buf,
+            );
         }
     }
 }
@@ -802,7 +839,7 @@ fn draw_help(frame: &mut Frame) {
         ]),
         Line::from(vec![
             Span::raw("           ").bold(),
-            Span::raw("+ - volume  b bubbles  m mute all"),
+            Span::raw("+ - volume b bubbles m mute d dock"),
         ]),
         Line::from(vec![
             Span::raw("  Tab      ").bold(),
@@ -1973,6 +2010,105 @@ mod tests {
         assert!(screen_text(&render_ui(160, 30, &world, &ui)).contains("(muted)"));
         let quiet = screen_text(&render_ui(160, 30, &world, &UiState::default()));
         assert!(!quiet.contains('♪'));
+    }
+
+    fn docked_world(width: u16, height: u16) -> World {
+        let size = tank_size(Size::new(width, height));
+        let mut world = World::with_seed(size.width, size.height, 5);
+        world.config.tuner_docked = true;
+        world
+    }
+
+    fn rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    fn playing_ui(station: &str) -> UiState {
+        UiState {
+            audio: live_status(station),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn docked_tuner_shows_on_the_right_and_only_when_docked() {
+        let mut world = docked_world(120, 32);
+        let ui = playing_ui("somafm_groovesalad");
+        let lines = rows(&render_ui(120, 32, &world, &ui));
+        let text = lines.join("\n");
+        for expected in ["┃ [LOFI] 88.1 FM ● LIVE", "VOL ████░ 70%", "quit"] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        let line = lines.iter().find(|l| l.contains('┃')).unwrap();
+        assert!(line.chars().position(|c| c == '┃').unwrap() > 60);
+
+        world.config.audio_enabled = false;
+        assert!(
+            rows(&render_ui(120, 32, &world, &ui))
+                .join("")
+                .contains("MUTED")
+        );
+        let off = rows(&render_ui(120, 32, &world, &UiState::default())).join("");
+        assert!(off.contains("■ OFF"), "{off}");
+        world.config.tuner_docked = false;
+        assert!(
+            !rows(&render_ui(120, 32, &world, &ui))
+                .join("")
+                .contains('┃')
+        );
+    }
+
+    #[test]
+    fn narrow_terminals_get_a_badge_on_the_border() {
+        let world = docked_world(80, 24);
+        let ui = playing_ui("somafm_groovesalad");
+        let lines = rows(&render_ui(80, 24, &world, &ui));
+        assert!(!lines.join("").contains('┃'));
+        assert!(lines.last().unwrap().contains("♪ LOFI ● LIVE 70%"));
+    }
+
+    #[test]
+    fn docking_never_hides_hud_text_at_any_size() {
+        let mut ui = playing_ui("nightride_fm");
+        for width in (0..=260).step_by(3) {
+            for height in [0, 1, 5, 10, 12, 15, 20, 24, 28, 30, 40, 60] {
+                let mut world = docked_world(width, height);
+                world.notify("A fairly long notice that must stay readable beside the tuner");
+                let docked = rows(&render_ui(width, height, &world, &ui));
+                world.config.tuner_docked = false;
+                let plain = rows(&render_ui(width, height, &world, &ui));
+                let text = docked.join("\n");
+                // Every hint and the notice survive if they showed before.
+                for word in [
+                    "feed",
+                    "foods",
+                    "heat",
+                    "trim",
+                    "meds",
+                    "net",
+                    "shop",
+                    "build",
+                    "radio",
+                    "inspect",
+                    "help",
+                    "quit",
+                    "beside the tuner",
+                ] {
+                    if plain.join("\n").contains(word) {
+                        assert!(
+                            text.contains(word),
+                            "{width}x{height} lost {word:?}:\n{text}"
+                        );
+                    }
+                }
+            }
+        }
+        // And with the full tuner open over it.
+        ui.modal = Some(Modal::Radio);
+        render_ui(100, 30, &docked_world(100, 30), &ui);
     }
 
     fn builder_on(tab: builder::BuilderTab) -> BuilderState {

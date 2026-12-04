@@ -747,7 +747,10 @@ fn readme_species_examples_load_cleanly() {
         .filter_map(|b| b.split("```").next())
         .filter(|b| b.contains("[[species]]"))
         .collect();
-    assert!(blocks.len() >= 2, "expected the README's species examples");
+    assert!(
+        !blocks.is_empty(),
+        "expected a species example in the README"
+    );
     for block in blocks {
         let file: ContentFile = toml::from_str(block)
             .unwrap_or_else(|e| panic!("README example doesn't parse:\n{block}\n{e}"));

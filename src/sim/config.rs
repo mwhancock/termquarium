@@ -99,6 +99,9 @@ pub struct SimulationConfig {
     /// The station the radio dial was last tuned to and played.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_radio_station_id: Option<String>,
+    /// Keep a compact tuner in the bottom panel (`d` in the radio tuner).
+    #[serde(default)]
+    pub tuner_docked: bool,
 }
 
 impl Default for SimulationConfig {
@@ -123,6 +126,7 @@ impl Default for SimulationConfig {
             sfx_volume: 0.6,
             radio_volume: 0.7,
             last_radio_station_id: None,
+            tuner_docked: false,
         }
     }
 }
@@ -255,6 +259,7 @@ mod tests {
             sfx_volume: 0.3,
             radio_volume: 0.9,
             last_radio_station_id: Some("somafm_dronezone".into()),
+            tuner_docked: true,
         };
         let text = config.to_toml_string();
         assert!(
@@ -349,6 +354,7 @@ mod tests {
         let config = SimulationConfig::from_toml_str("simulation_speed = 2.0\n").unwrap();
         assert!(config.audio_enabled && config.sfx_enabled && config.bubbler_sfx_enabled);
         assert!(!config.radio_enabled);
+        assert!(!config.tuner_docked);
         assert_eq!(config.last_radio_station_id, None);
         // No station yet: the key is left out rather than written empty.
         assert!(!config.to_toml_string().contains("last_radio_station_id"));

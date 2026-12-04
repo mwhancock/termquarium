@@ -13,14 +13,17 @@
 //! ╰──────────────────────────────────────────────────────╯
 //! ```
 //!
+//! Docked (`d`), a [`MiniTuner`] also sits at the right of the bottom panel.
+//!
 //! Everything is drawn in bright colours on a cleared backing: never
 //! `DarkGray` or `DIM`, which vanish against the dark tank.
 
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget};
 
 use crate::audio::{
     AudioStatus, DeviceState, RadioCatalog, RadioCategory, RadioState, RadioStation,
@@ -33,6 +36,16 @@ const WIDTH: u16 = 66;
 const GAUGE_CELLS: usize = 10;
 /// Bars in the VU visualizer.
 const VU_BARS: usize = 14;
+
+/// Columns the docked tuner takes when it has two rows, divider included.
+const DOCK_WIDTH: u16 = 32;
+/// Columns it takes when squeezed onto a single row.
+const DOCK_WIDTH_ONE_ROW: u16 = 53;
+/// Longest frequency or station name the docked tuner shows.
+const DOCK_NAME: usize = 10;
+/// Bars and volume cells in the docked tuner.
+const DOCK_VU_BARS: usize = 6;
+const DOCK_GAUGE_CELLS: usize = 5;
 
 /// Warm "wood and brass" trim for the cabinet.
 const CABINET: Color = Color::Rgb(226, 170, 96);
@@ -185,12 +198,13 @@ fn fit(text: &str, width: usize) -> String {
 
 /// `[██████░░░░]` for a `0.0..=1.0` volume.
 fn gauge(volume: f32) -> String {
-    let filled = (volume.clamp(0.0, 1.0) * GAUGE_CELLS as f32).round() as usize;
-    format!(
-        "[{}{}]",
-        "█".repeat(filled),
-        "░".repeat(GAUGE_CELLS - filled)
-    )
+    format!("[{}]", meter_cells(volume, GAUGE_CELLS))
+}
+
+/// `cells` blocks, filled in proportion to `volume`.
+fn meter_cells(volume: f32, cells: usize) -> String {
+    let filled = (volume.clamp(0.0, 1.0) * cells as f32).round() as usize;
+    format!("{}{}", "█".repeat(filled), "░".repeat(cells - filled))
 }
 
 /// Gently dancing equalizer bars, scaled by the stream's loudness.
@@ -220,6 +234,142 @@ fn status_badge(status: &AudioStatus) -> (String, Color) {
         RadioState::Connecting | RadioState::Buffering => ("◌ BUFFERING".into(), Color::Yellow),
         RadioState::Stopped => ("■ STOPPED".into(), Color::White),
         RadioState::Error(err) => (format!("✖ {err}"), Color::LightRed),
+    }
+}
+
+/// Everything the docked tuner and its badge show.
+pub struct MiniTuner<'a> {
+    pub tuner: &'a RadioTuner,
+    pub status: &'a AudioStatus,
+    pub config: &'a SimulationConfig,
+    pub tick: u64,
+}
+
+impl MiniTuner<'_> {
+    /// The playing station if the radio is on, else the one on the dial.
+    fn station(&self) -> Option<&RadioStation> {
+        self.status
+            .station_id
+            .as_deref()
+            .filter(|_| self.status.radio_on())
+            .and_then(|id| self.tuner.catalog.get(id))
+            .or_else(|| self.tuner.selected())
+    }
+
+    fn band(&self) -> &'static str {
+        self.station()
+            .map_or(self.tuner.band, |s| s.category)
+            .band()
+    }
+
+    fn state(&self) -> (&'static str, Color) {
+        if matches!(self.status.device, DeviceState::Unavailable(_)) {
+            return ("■ OFF", Color::LightRed);
+        }
+        match self.status.radio {
+            RadioState::Live => ("● LIVE", Color::LightGreen),
+            RadioState::Connecting | RadioState::Buffering => ("◌ BUF", Color::Yellow),
+            RadioState::Stopped => ("■ OFF", Color::White),
+            RadioState::Error(_) => ("■ OFF", Color::LightRed),
+        }
+    }
+
+    /// Band tag, frequency (or station name) and status.
+    fn tuning(&self) -> Vec<Span<'static>> {
+        let label = self
+            .station()
+            .map_or("--", |s| s.frequency_label.as_deref().unwrap_or(&s.name));
+        let (state, color) = self.state();
+        vec![
+            Span::styled(
+                format!("[{}]", self.band()),
+                Style::new().fg(Color::Black).bg(CABINET).bold(),
+            ),
+            Span::styled(
+                format!(" {} ", fit(label, DOCK_NAME)),
+                Style::new().fg(NEEDLE).bold(),
+            ),
+            Span::styled(state, Style::new().fg(color).bold()),
+        ]
+    }
+
+    /// VU bars (blank unless audibly playing) and volume.
+    fn levels(&self) -> Vec<Span<'static>> {
+        let playing = self.config.audio_enabled && self.state().0 == "● LIVE";
+        let bars: String = if playing {
+            // Every other bar of the full-size visualizer.
+            vu_bars(self.status.level, self.tick)
+                .chars()
+                .step_by(2)
+                .take(DOCK_VU_BARS)
+                .collect()
+        } else {
+            "▁".repeat(DOCK_VU_BARS)
+        };
+        let volume = self.config.radio_volume;
+        let mut spans = vec![
+            Span::styled(bars, Style::new().fg(Color::LightGreen)),
+            Span::styled(" VOL ", Style::new().fg(CABINET).bold()),
+        ];
+        if self.config.audio_enabled {
+            spans.push(Span::styled(
+                meter_cells(volume, DOCK_GAUGE_CELLS),
+                Style::new().fg(Color::LightGreen),
+            ));
+            spans.push(Span::styled(
+                format!(" {:.0}%", volume * 100.0),
+                Style::new().fg(Color::White).bold(),
+            ));
+        } else {
+            spans.push(Span::styled(
+                "MUTED",
+                Style::new().fg(Color::Black).bg(Color::LightRed).bold(),
+            ));
+        }
+        spans
+    }
+
+    /// Columns the docked tuner needs when given `rows` rows.
+    pub fn width(rows: u16) -> u16 {
+        if rows >= 2 {
+            DOCK_WIDTH
+        } else {
+            DOCK_WIDTH_ONE_ROW
+        }
+    }
+
+    /// Draw the docked tuner into `area`: a divider, then one or two rows.
+    pub fn render(&self, area: Rect, buf: &mut Buffer) {
+        let rows = if area.height >= 2 {
+            vec![self.tuning(), self.levels()]
+        } else {
+            vec![[self.tuning(), vec![Span::raw(" ")], self.levels()].concat()]
+        };
+        let lines: Vec<Line> = rows
+            .into_iter()
+            .map(|mut spans| {
+                spans.insert(0, Span::styled("┃ ", Style::new().fg(CABINET).bold()));
+                Line::from(spans)
+            })
+            .collect();
+        Paragraph::new(lines).render(area, buf);
+    }
+
+    /// The widest one-line badge that fits in `width` columns, if any.
+    pub fn badge(&self, width: u16) -> Option<Line<'static>> {
+        let (state, color) = self.state();
+        let volume = if self.config.audio_enabled {
+            format!("{:.0}%", self.config.radio_volume * 100.0)
+        } else {
+            "MUTED".to_string()
+        };
+        [
+            format!(" ♪ {} {state} {volume} ", self.band()),
+            format!(" ♪ {state} "),
+        ]
+        .into_iter()
+        .map(|text| Line::styled(text, Style::new().fg(color).bold()))
+        .find(|line| line.width() <= usize::from(width))
     }
 }
 
@@ -420,6 +570,15 @@ pub fn draw_radio(
             vec![pad()],
             hint("b", " bubbles  ").to_vec(),
             hint("m", " mute all  ").to_vec(),
+            hint(
+                "d",
+                if config.tuner_docked {
+                    " undock  "
+                } else {
+                    " dock  "
+                },
+            )
+            .to_vec(),
             hint("Esc", " close (keeps playing)").to_vec(),
         ]
         .concat(),

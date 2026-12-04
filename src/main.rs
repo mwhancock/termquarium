@@ -231,6 +231,17 @@ impl App {
                 config.radio_volume = step_volume(config.radio_volume, up);
                 self.save_config();
             }
+            KeyCode::Char('d') => {
+                let config = &mut self.world.config;
+                config.tuner_docked = !config.tuner_docked;
+                let state = if config.tuner_docked {
+                    "Tuner docked in the bottom panel"
+                } else {
+                    "Tuner undocked"
+                };
+                self.world.notify(state);
+                self.save_config();
+            }
             KeyCode::Char('b') => {
                 let config = &mut self.world.config;
                 config.bubbler_sfx_enabled = !config.bubbler_sfx_enabled;

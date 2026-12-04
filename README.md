@@ -79,7 +79,9 @@ tank carries on (more gently) while you're away.
 - **Internet radio** (`r`) is a retro tuner with four bands (Lofi & Chill,
   Ambient, Classical, Synth & Retro) and streams from SomaFM, Nightride FM,
   Radio Swiss Classic, WCPE and BR-Klassik. It keeps playing after you close
-  the tuner. Without a sound device the tank runs silently.
+  the tuner, and `d` docks a mini tuner at the right of the bottom panel (a
+  small badge on its border when the terminal is too small). Without a sound
+  device the tank runs silently.
 
 ## Saves and settings
 
@@ -116,6 +118,7 @@ Missing keys in `config.toml` use their defaults.
 | `audio_enabled`, `sfx_enabled`, `bubbler_sfx_enabled` | `true` | Sound switches    |
 | `sfx_volume`, `radio_volume`   | `0.6`, `0.7` | Volumes, `0.0`–`1.0`                |
 | `radio_enabled`, `last_radio_station_id` | `false`, unset | Resume the radio at launch |
+| `tuner_docked`                 | `false` | Compact tuner in the bottom panel        |
 
 ## Running and testing
 
@@ -194,6 +197,7 @@ cargo test live_radio -- --ignored --nocapture
   `↑`/`↓` or `k`/`j` turn the dial; `Enter`/`Space` play the station under the
   needle (or stop it if it's already playing); `+`/`-` or `]`/`[` radio
   volume; `b` toggle air bubbler sounds; `m` mute or unmute all sound;
+  `d` dock or undock a compact tuner in the bottom panel;
   `Esc`/`r`/`q` close and leave the radio playing.
 - **Help (`?`) and away summary:** `Esc`/`q` close; `Enter`/`Space` also
   dismiss the away summary.
