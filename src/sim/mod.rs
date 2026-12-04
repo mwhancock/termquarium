@@ -313,6 +313,7 @@ impl World {
                     && self.water_quality < def.stats.min_water_quality
                 {
                     self.nearest_decoration_cover(f.x, f.y)
+                        .map(|c| self.spread_in_cover(c, f.seed))
                 } else {
                     None
                 }

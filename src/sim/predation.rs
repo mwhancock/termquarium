@@ -31,8 +31,10 @@ use crate::sim::entities::{
     AMBUSH_STRIKE_RANGE, Activity, CreatureRef, Fish, LifeStage, valid_bounds,
 };
 use crate::sim::inspect::creature_name;
-use crate::sim::invertebrates::{Invertebrate, InvertebrateKind};
+use crate::sim::invertebrates::{Invertebrate, InvertebrateKind, personal_offset};
 
+/// Furthest a creature settles to either side of a shared cover spot.
+const COVER_SPREAD: f32 = 2.0;
 /// Hunger (0–100) above which an ambush piscivore goes after adult fish.
 pub const HUNT_HUNGER: f32 = 70.0;
 /// A hunter gives up once its hunger falls this far below its threshold.
@@ -218,6 +220,18 @@ impl World {
                 .hypot(a.1 - y)
                 .total_cmp(&(b.0 - x).hypot(b.1 - y))
         })
+    }
+
+    /// Shift a shared cover `spot` sideways by the creature's own offset, as
+    /// long as the new place is still in cover.
+    pub(super) fn spread_in_cover(&self, spot: (f32, f32), seed: u64) -> (f32, f32) {
+        let offset = personal_offset(seed) * COVER_SPREAD;
+        let max_x = f32::from(self.width.saturating_sub(1));
+        [offset, -offset]
+            .into_iter()
+            .map(|dx| (spot.0 + dx, spot.1))
+            .find(|&(x, y)| x >= 0.0 && x <= max_x && self.in_cover(x, y))
+            .unwrap_or(spot)
     }
 
     /// Every creature that might make a meal and is not currently in cover.
@@ -497,7 +511,11 @@ impl World {
                 continue;
             };
             let (x, y) = (fish.x, fish.y);
-            let target = self.nearest_cover(x, y).unwrap_or_else(|| {
+            let seed = fish.seed;
+            let cover = self
+                .nearest_cover(x, y)
+                .map(|c| self.spread_in_cover(c, seed));
+            let target = cover.unwrap_or_else(|| {
                 // Nowhere to hide: swim directly away from the hunter.
                 let (dx, dy) = (x - hx, y - hy);
                 let len = dx.hypot(dy).max(0.001);
@@ -747,7 +765,8 @@ mod tests {
         ));
         let fry = world.fish.iter().find(|f| f.id == exposed).unwrap();
         assert_eq!(fry.activity, Activity::Sheltering);
-        assert_eq!(fry.activity_target.map(|t| t.0), Some(30.0));
+        let (tx, ty) = fry.activity_target.unwrap();
+        assert!((tx - 30.0).abs() <= COVER_SPREAD && world.in_cover(tx, ty));
         assert!(world.position_of(CreatureRef::Fish(hidden)).is_some());
     }
 

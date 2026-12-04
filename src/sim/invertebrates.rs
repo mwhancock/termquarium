@@ -129,6 +129,11 @@ const SHRIMP_EAT_REACH: f32 = 1.3;
 pub(super) const INVERTEBRATE_BITE_SHARE: f32 = 0.85;
 /// How far, in cells, a cleaner will go for dropped food it eats.
 const FOOD_SCENT_RADIUS: f32 = 14.0;
+/// Furthest a cleaner stands to either side of a shared target, so a group
+/// spreads out. Kept inside the grazing and eating reach.
+const PERSONAL_SPACE: f32 = 0.8;
+/// How close counts as having arrived at a floor goal.
+const ARRIVE_REACH: f32 = 0.15;
 /// Hunger removed by one particle of waste.
 pub(super) const WASTE_NUTRITION: f32 = 5.0;
 
@@ -180,6 +185,9 @@ pub struct Invertebrate {
     pub berry_secs: f32,
     /// Nearest algae patch / piece of food, set by the world each tick.
     pub target: Option<(f32, f32)>,
+    /// Shrimp: the column being wandered to when there is nothing to eat.
+    #[serde(default)]
+    pub wander_x: Option<f32>,
     /// Stable per-entity seed.
     pub seed: u64,
     /// Animation phase.
@@ -297,6 +305,7 @@ impl Invertebrate {
             berried: false,
             berry_secs: 0.0,
             target: None,
+            wander_x: None,
             seed: rng.random(),
             phase: rand_f32(rng, 0.0, TAU),
             waste_timer: rand_f32(rng, 120.0, 1200.0),
@@ -511,7 +520,16 @@ impl Invertebrate {
         match self.surface {
             Surface::Floor => {
                 let dir = match self.target {
-                    Some((tx, _)) => (tx - self.x).signum(),
+                    // Algae on the side glass is climbed to, so head right at it.
+                    Some((tx, _)) if tx <= 0.0 || tx >= max_x => (tx - self.x).signum(),
+                    Some((tx, _)) => {
+                        let gap = self.beside(tx, max_x) - self.x;
+                        if gap.abs() > ARRIVE_REACH {
+                            gap.signum()
+                        } else {
+                            0.0
+                        }
+                    }
                     None if self.vx.abs() > 1e-3 => self.vx.signum(),
                     None => {
                         if self.facing == Facing::Right {
@@ -585,19 +603,32 @@ impl Invertebrate {
     fn scuttle_shrimp(&mut self, speed: f32, dt: f32, max_x: f32, bottom: f32, rng: &mut SmallRng) {
         self.burst_phase = (self.burst_phase + dt * SHRIMP_BURST_RATE) % TAU;
         let wave = 0.35 + 0.65 * (0.5 + 0.5 * self.burst_phase.sin());
-        let dir = match self.target {
-            Some((tx, _)) => (tx - self.x).signum(),
-            None if self.vx.abs() > 1e-3 => self.vx.signum(),
-            None => {
-                if self.facing == Facing::Right {
-                    1.0
-                } else {
-                    -1.0
-                }
+        let goal = match self.target {
+            Some((tx, _)) => {
+                self.wander_x = None;
+                self.beside(tx, max_x)
             }
+            None => match self.wander_x {
+                Some(w) if w <= max_x && (w - self.x).abs() > ARRIVE_REACH => w,
+                _ => {
+                    // Anywhere along the floor, clear of the side glass.
+                    let w = if max_x >= 2.0 {
+                        rand_f32(rng, 1.0, max_x - 1.0)
+                    } else {
+                        max_x * 0.5
+                    };
+                    self.wander_x = Some(w);
+                    w
+                }
+            },
         };
-        let dir = if dir == 0.0 { 1.0 } else { dir };
-        self.vx = dir * speed * wave;
+        let gap = goal - self.x;
+        self.vx = if gap.abs() > ARRIVE_REACH {
+            // Never step past the goal.
+            gap.signum() * (speed * wave).min(gap.abs() / dt.max(f32::EPSILON))
+        } else {
+            0.0
+        };
         self.x += self.vx * dt;
         self.x = self.x.clamp(0.0, max_x);
 
@@ -622,6 +653,21 @@ impl Invertebrate {
             }
         }
         self.update_facing();
+    }
+
+    /// This creature's own place beside a target at column `tx`. By the side
+    /// glass the places fan inward, so creatures do not stack against it.
+    fn beside(&self, tx: f32, max_x: f32) -> f32 {
+        let offset = personal_offset(self.seed);
+        let inward = (offset + 1.0) * 0.5;
+        let offset = if tx < PERSONAL_SPACE {
+            inward
+        } else if tx > max_x - PERSONAL_SPACE {
+            -inward
+        } else {
+            offset
+        };
+        (tx + offset * PERSONAL_SPACE).clamp(0.0, max_x)
     }
 
     fn update_facing(&mut self) {
@@ -662,6 +708,11 @@ pub(super) fn roll_brood(def: &FishSpeciesDef, rng: &mut SmallRng) -> u16 {
     let min = def.breeding.brood_min();
     let max = def.breeding.brood_max();
     rng.random_range(min..=max)
+}
+
+/// A stable offset in `-1.0..=1.0` for a creature's `seed`.
+pub(super) fn personal_offset(seed: u64) -> f32 {
+    (seed % 1001) as f32 / 500.0 - 1.0
 }
 
 pub(super) fn rand_f32(rng: &mut SmallRng, lo: f32, hi: f32) -> f32 {
@@ -1364,6 +1415,52 @@ mod tests {
             }
         }
         assert!(hopped, "shrimp never hopped");
+    }
+
+    #[test]
+    fn idle_shrimp_do_not_stick_to_the_side_glass() {
+        let mut world = world(4);
+        world.invertebrates.clear();
+        world
+            .spawn_invertebrate("cherry_shrimp", LifeStage::Adult)
+            .unwrap();
+        let def = world.registry.species.get("cherry_shrimp").unwrap().clone();
+        let mut rng = world.rng.clone();
+        let inv = &mut world.invertebrates[0];
+        let max_x = 79.0;
+        inv.x = max_x;
+        inv.vx = 1.0;
+        let (mut left, mut right) = (false, false);
+        for _ in 0..200_000 {
+            inv.move_stage(&def, 0.1, 80, 20, 1.0, &mut rng);
+            left |= inv.x < max_x * 0.25;
+            right |= inv.x > max_x * 0.75;
+        }
+        assert!(left && right, "shrimp did not roam the whole floor");
+    }
+
+    #[test]
+    fn shrimp_sharing_a_target_spread_out() {
+        let mut world = world(4);
+        world.invertebrates.clear();
+        for _ in 0..2 {
+            world
+                .spawn_invertebrate("cherry_shrimp", LifeStage::Adult)
+                .unwrap();
+        }
+        let def = world.registry.species.get("cherry_shrimp").unwrap().clone();
+        let mut rng = world.rng.clone();
+        for (inv, seed) in world.invertebrates.iter_mut().zip([100, 900]) {
+            inv.seed = seed;
+            inv.x = 10.0;
+            inv.target = Some((79.0, 19.0));
+            for _ in 0..2_000 {
+                inv.move_stage(&def, 0.1, 80, 20, 1.0, &mut rng);
+            }
+            assert!((inv.x - 79.0).abs() <= PERSONAL_SPACE + ARRIVE_REACH);
+        }
+        let gap = (world.invertebrates[0].x - world.invertebrates[1].x).abs();
+        assert!(gap > 0.5, "shrimp stacked, gap {gap}");
     }
 
     #[test]

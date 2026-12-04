@@ -849,7 +849,7 @@ impl World {
                     Activity::Hiding {
                         left: rng.random_range(10.0..=25.0),
                     },
-                    Some(cover),
+                    Some(self.spread_in_cover(cover, fish.seed)),
                 );
             }
         }
@@ -1189,7 +1189,7 @@ impl World {
         if hides {
             let cave = self.nearest_decoration_cover(fish.x, fish.y);
             if let Some(spot) = cave.or_else(|| self.nearest_tall_cover(fish.x, fish.y)) {
-                return spot;
+                return self.spread_in_cover(spot, fish.seed);
             }
         }
         if m.perch_on_hardscape {
