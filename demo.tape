@@ -4,10 +4,10 @@ Output assets/demo.gif
 # Terminal window & typography
 Set Shell "bash"
 Set FontFamily "JetBrains Mono"
-Set FontSize 14
-Set Width 1280
-Set Height 720
-Set Padding 16
+Set FontSize 12
+Set Width 1440
+Set Height 760
+Set Padding 12
 Set Framerate 15
 Set LoopOffset 100%
 
