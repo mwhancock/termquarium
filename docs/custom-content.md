@@ -233,7 +233,7 @@ invertebrates.
 | `staple_foods` | `Array<DietFood>` | `["flakes", "micro_pellets"]` | `["flakes"]` | Everyday foods the species thrives on. |
 | `supplemental_foods` | `Array<DietFood>` | `["bloodworms", "algae_wafers"]` | `[]` | Occasional extras (8–40% of recent meals maximizes nutrition variety at 100; bloodworms also add breeding conditioning). |
 | `tolerated_foods` | `Array<DietFood>` | `["sinking_wafers"]` | `[]` | Only eaten when `hunger > 55.0`, granting `60%` nutrition; living solely on tolerated foods drops nutrition variety and drains health. |
-| `grazes_tank_algae` | `bool` | `false` | `false` | Actively seeks and rasps algae patches off the glass and gravel. Required if `"biofilm_algae"` is in any food list. If `true` without listing `"biofilm_algae"`, grazed algae counts as a supplement. |
+| `grazes_tank_algae` | `bool` | `false` | `false` | Actively seeks and rasps algae patches off the glass and gravel, and off plants and hardscape if it can reach them (invertebrates need `movement.climbs_structures`). Required if `"biofilm_algae"` is in any food list. If `true` without listing `"biofilm_algae"`, grazed algae counts as a supplement. |
 | `scavenges_detritus` | `bool` | `false` | `false` | Invertebrates pick up settled waste particles for food. |
 
 > **Watch out for the partial-table default:** If you write a `[species.diet_profile]`
@@ -251,7 +251,7 @@ invertebrates.
 | `"sinking_wafers"` | `2` | Sinking Cory Wafers — drop straight to the gravel; eaten over multiple bites. |
 | `"bloodworms"` | `3` | Frozen Bloodworms — wriggle down midwater; high-protein treat that brightens colours and boosts fertility, but rots fast. |
 | `"algae_wafers"` | `4` | Veggie Wafers — sink to the bottom; greens for grazers and omnivores. |
-| `"biofilm_algae"` | *(tank)* | Algae grazed directly off tank glass and substrate. Requires `grazes_tank_algae = true`. |
+| `"biofilm_algae"` | *(tank)* | Algae grazed directly off the glass, substrate, plants and hardscape. Requires `grazes_tank_algae = true`. |
 
 **Diet validation rules:**
 - Each `DietFood` may appear in **at most one** of the three lists.
@@ -398,16 +398,31 @@ Choose one of two styles via `style`:
 | Field | Type | Default | Validation / Notes |
 | --- | --- | --- | --- |
 | `growth_per_hour` | `f32` | `0.25` | Finite `>= 0.0`. Segments (for `segmented`) or stage units (for `staged`) gained per hour at normal nutrients, temperature, and light. Outside `temperature`, growth slows to `35%`. |
-| `spread_chance_per_hour` | `f32` | `0.0` | `0.0`–`1.0`. Hourly chance that a mature plant (`>= 35%` of height span for `segmented`, or final stage for `staged`) sends a runner into an unoccupied column within `±3` columns. |
+| `spread_chance_per_hour` | `f32` | `0.0` | `0.0`–`1.0`. Hourly chance that a mature plant (`>= 35%` of height span for `segmented`, or final stage for `staged`) spreads a new plant into open space, placed according to `spread_mode`. |
+| `spread_mode` | `SpreadMode` (optional) | *(by placement)* | `"none"`, `"runners"`, `"horizontal_mat"` or `"surface_drift"` (see below). Omitted: `"surface_drift"` for floating plants, `"runners"` otherwise. |
+| `spread_distance` | `u16` (optional) | `3` runners, `8` drift | Must be `>= 1`. Furthest an offshoot lands from its parent, in columns. Ignored by `"horizontal_mat"`. |
+| `max_count` | `u16` (optional) | *(none)* | Must be `>= 1`. Spreading stops once the tank holds this many of the species. |
 | `lifespan_hours` | `f32` (optional) | *(none / indefinite)* | If set, must be finite `> 0.0`. Plant dies back and disappears after this many in-game hours (e.g. Duckweed `300.0`). |
 | `temperature` | `{ min = f32, max = f32 }` | `{ min = 20.0, max = 30.0 }` | Finite `min <= max` (°C). Growth slows to `35%` outside this range. |
+
+**`SpreadMode` values:**
+
+| Value | How offshoots are placed | Built-in examples |
+| --- | --- | --- |
+| `"none"` | Never spreads; the plant only grows. | Anacharis |
+| `"runners"` | A random open column within `spread_distance`. | Vallisneria, Amazon Sword, Java Fern |
+| `"horizontal_mat"` | Right beside the parent's left or right edge. | Java Moss |
+| `"surface_drift"` | A random open column within `spread_distance`. | Duckweed, Hornwort |
+
+An offshoot never overlaps another plant in the same layer (surface or
+substrate), so a crowded tank stops spreading.
 
 #### `[plant.effects]` (`PlantEffects`)
 
 | Field | Type | Default | Validation / Notes |
 | --- | --- | --- | --- |
 | `waste_absorption_per_hour` | `f32` | `0.0` | Finite `>= 0.0`. Base absorption at full maturity (scaled by maturity `0.2..=1.0`). Stabilises water quality (`+8.0 × absorption / h`), draws down **nitrate** (`-2.5 × absorption / h`, plus an extra `-3.5 × absorption / h` for `"floating"` plants), and draws down **ammonia** (`-0.12 × absorption / h`, plus an extra `-0.35 × absorption / h` for `"floating"` plants). |
-| `algae_suppression` | `f32` | `0.0` | `0.0`–`1.0`. Fraction by which one mature plant slows tank algae growth. Sums across all visible plants, capped at `0.75` (75% suppression) tank-wide. |
+| `algae_suppression` | `f32` | `0.0` | `0.0`–`1.0`. Fraction by which one mature plant slows glass and gravel algae and makes new patches on plants and hardscape less likely. Sums across all visible plants, capped at `0.75` (75% suppression) tank-wide. |
 | `edible` | `bool` | `false` | Metadata flag for edible flora (validated and saved; reserved for herbivore grazing). |
 | `egg_surface` | `bool` | `false` | If `true`, broad leaves act as spawning surfaces for `broad_leaf_or_slate_spawner` fish (and as resting spots for `perch_on_hardscape` fish). |
 | `shelters_fry` | `bool` | `false` | If `true`, even a single lone plant of this species shields fry and baby shrimp from predators (e.g. Java Moss). |
@@ -429,6 +444,20 @@ Choose one of two styles via `style`:
   overgrown staged plants by 1 stage), thins crowded floor growth down to `35%`
   and crowded floating mats down to `28%`, restores light, and awards Tank
   Points for the trimmings.
+
+#### Algae and climbing on plants and hardscape
+
+Rooted and attached plants, and decorations, can be fouled and climbed wherever
+their drawn cells connect to the substrate. Floating plants can't.
+
+- Algae on them grows faster in bright light and nitrate-rich water, and obeys
+  the `algae_growth` setting. At most `30` patches exist at once, separate from
+  the limit for glass and gravel.
+- Every plant fouls at the same rate. A decoration's rate comes from
+  `stats.algae_buildup_per_hour`.
+- Trimming a plant removes the algae on the parts cut off.
+- Which invertebrates climb is set by `movement.climbs_structures`. Of the
+  built-ins, only Cherry Shrimp do.
 
 ---
 
@@ -773,6 +802,9 @@ mask = [
 [plant.growth]
 growth_per_hour = 0.12
 spread_chance_per_hour = 0.015
+spread_mode = "runners"
+spread_distance = 6
+max_count = 4
 temperature = { min = 20.0, max = 29.0 }
 
 [plant.effects]
@@ -980,4 +1012,5 @@ doesn't show up. The table below maps the most frequent mistakes to their fixes:
 | `` `breeding.brood_size` must allow at least 1 offspring `` | `brood_size = [0, 0]` while `reproduction_mode` is not `"none"`. | Set `reproduction_mode = "none"` for non-breeding species, or raise `max >= 1`. |
 | `` `stats.bubbles_per_minute` is set but there is no point named "bubbles" `` | Decoration has `bubbles_per_minute > 0` without a `"bubbles"` point. | Add a `[[decor.points]]` entry with `name = "bubbles"`. |
 | `` `movement.air_gulp_interval_ticks` must be at least 1 `` | `surface_air_gulper = true` with `air_gulp_interval_ticks = 0`. | Set `air_gulp_interval_ticks` to a positive integer (e.g. `6000`–`30000`). |
+| `` `growth.spread_distance` must be at least 1 `` / `` `growth.max_count` must be at least 1 `` | Either was set to `0`. | Remove the key, or use `spread_mode = "none"` to stop spreading. |
 | `` `stats.maturity_hours` must be less than `stats.lifespan_hours` `` | `maturity_hours >= lifespan_hours`. | Increase `lifespan_hours` or lower `maturity_hours`. |
