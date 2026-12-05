@@ -5,8 +5,8 @@ Output assets/demo.gif
 Set Shell "bash"
 Set FontFamily "JetBrains Mono"
 Set FontSize 12
-Set Width 1440
-Set Height 760
+Set Width 1600
+Set Height 1200
 Set Padding 12
 Set Framerate 15
 Set LoopOffset 100%
