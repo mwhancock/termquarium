@@ -39,6 +39,8 @@ tank carries on (more gently) while you're away.
   glass. Territorial chases and fin nipping are available as traits too.
 - **Glass climbing:** snails crawl up and down the side glass with their own
   vertical sprites.
+- **Bubble play:** contented Neon Tetras and Guppies sometimes ride and weave
+  through bubbles, which eases stress and earns a few Tank Points.
 - **Plant and hardscape climbing:** shrimp clamber up rooted plants, rocks,
   driftwood and caves to explore and graze, then come back down. Algae films
   over those surfaces too, faster in bright light and nitrate-rich water;
@@ -81,6 +83,11 @@ tank carries on (more gently) while you're away.
 ### Builder, sound and radio
 - **Builder** (`b`) has three tabs: **Aquascape & Spawn**, **Parameters** and
   **Content Packs**. Free Build mode places and spawns at no cost.
+- **Settings** on the Parameters tab apply live: simulation speed, heater,
+  lighting, hunger, waste, algae, sickness and breeding rates, predation, the
+  offline catch-up cap, sound switches and volumes.
+- **Content Packs** lists loaded species, plants and decorations, where each
+  came from, and any loading warnings.
 - **Sound effects** are synthesized in memory, including soft aerator bubbles.
 - **Internet radio** (`r`) is a retro tuner with four bands (Lofi & Chill,
   Ambient, Classical, Synth & Retro) and streams from SomaFM, Nightride FM,
@@ -129,7 +136,7 @@ Missing keys in `config.toml` use their defaults.
 ## Running and testing
 
 You need a recent stable Rust toolchain — the crate uses **edition 2024**, so
-**Rust 1.85+**.
+**Rust 1.88+**.
 
 ```sh
 cargo run --release
@@ -245,12 +252,14 @@ schema, recipes, sprite and glass-climbing art, and troubleshooting.
 Radio stations go in `radio.toml` (restart to load). Each `[[station]]` takes
 `id`, `name`, `category` (one of the four bands), `url` and an optional
 `frequency_label`. Direct MP3, AAC and Ogg streams and `.pls`/`.m3u` playlists
-work.
+work. URLs must start with `http://` or `https://`, and reusing a built-in
+station's `id` replaces it.
 
 ## Project layout
 
 ```
 Cargo.toml           Crate manifest and the `audio` feature
+flake.nix            Author's Nix devshell (see Running and testing)
 docs/
   custom-content.md  Custom content & modding guide (schema, recipes, sprites)
 src/
