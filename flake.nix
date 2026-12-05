@@ -61,7 +61,14 @@
       # (currently 1.99.1), which satisfies this crate's `edition = "2024"`.
 
       devShells.${system}.default = lib.mkRust {
-        extraPackages = [ pkgs.alsa-lib ];
+        extraPackages = [
+          pkgs.alsa-lib
+          # Terminal-demo recording: vhs drives a headless ttyd over
+          # ffmpeg to turn a scripted .tape file into a GIF/MP4.
+          pkgs.vhs
+          pkgs.ttyd
+          pkgs.ffmpeg
+        ];
         shellHook = ''
           echo "termquarium devshell — cargo $(cargo --version | cut -d' ' -f2)" >&2
         '';
