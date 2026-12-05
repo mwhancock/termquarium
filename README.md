@@ -176,6 +176,7 @@ cargo test live_radio -- --ignored --nocapture
 | `s`              | Open the shop (spend Tank Points)                |
 | `b`              | Open the builder (aquascape, settings, content)  |
 | `r`              | Open the radio tuner                             |
+| `n` / `N`        | Next / previous station (tuner docked or radio on) |
 | `Tab`            | Inspect next living creature                     |
 | `Shift+Tab`      | Inspect previous living creature                 |
 | Left click       | Inspect creature under mouse (click open water to close) |
@@ -201,6 +202,8 @@ cargo test live_radio -- --ignored --nocapture
   volume; `b` toggle air bubbler sounds; `m` mute or unmute all sound;
   `d` dock or undock a compact tuner in the bottom panel;
   `Esc`/`r`/`q` close and leave the radio playing.
+  With the tuner closed, `n`/`N` step through every station on all bands,
+  retuning if the radio is on and otherwise just moving the dial.
 - **Help (`?`) and away summary:** `Esc`/`q` close; `Enter`/`Space` also
   dismiss the away summary.
 

@@ -843,6 +843,10 @@ fn draw_help(frame: &mut Frame) {
             Span::raw("+ - volume b bubbles m mute d dock"),
         ]),
         Line::from(vec![
+            Span::raw("  n / N    ").bold(),
+            Span::raw("next / prev station (docked or on)"),
+        ]),
+        Line::from(vec![
             Span::raw("  Tab      ").bold(),
             Span::raw("inspect next creature"),
         ]),
@@ -2041,7 +2045,7 @@ mod tests {
         let ui = playing_ui("somafm_groovesalad");
         let lines = rows(&render_ui(120, 32, &world, &ui));
         let text = lines.join("\n");
-        for expected in ["┃ [LOFI] 88.1 FM ● LIVE", "VOL ████░ 70%", "quit"] {
+        for expected in ["┃ [LOFI] 88.1 FM ● LIVE", "VOL ████░ 70%  n next", "quit"] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
         let line = lines.iter().find(|l| l.contains('┃')).unwrap();
@@ -2061,6 +2065,32 @@ mod tests {
                 .join("")
                 .contains('┃')
         );
+    }
+
+    #[test]
+    fn docked_tuner_fits_every_station() {
+        let mut world = docked_world(120, 32);
+        let mut ui = UiState::default();
+        for _ in 0..ui.radio.catalog.band(ui.radio.band).len() * 8 {
+            let id = ui.radio.cycle_station(true).unwrap().id.clone();
+            let freq = ui.radio.selected().unwrap().frequency_label.clone();
+            for volume in [0.7, 1.0] {
+                world.config.radio_volume = volume;
+                // Stopped shows the dial; live shows the playing station.
+                for (audio, state) in [
+                    (AudioStatus::default(), "■ OFF"),
+                    (live_status(&id), "● LIVE"),
+                ] {
+                    ui.audio = audio;
+                    let text = rows(&render_ui(120, 32, &world, &ui)).join("\n");
+                    assert!(text.contains(state), "{id}:\n{text}");
+                    assert!(text.contains("n next"), "{id}:\n{text}");
+                    if let Some(freq) = &freq {
+                        assert!(text.contains(freq.as_str()), "{id}:\n{text}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

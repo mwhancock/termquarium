@@ -85,6 +85,32 @@ impl RadioTuner {
         stations.get(i).copied()
     }
 
+    /// Move to the next (or previous) station across every band, in band
+    /// then dial order, wrapping at the ends. Returns the new station.
+    pub fn cycle_station(&mut self, forward: bool) -> Option<&RadioStation> {
+        let ids: Vec<&str> = RadioCategory::ALL
+            .into_iter()
+            .flat_map(|band| self.catalog.band(band))
+            .map(|s| s.id.as_str())
+            .collect();
+        let n = ids.len();
+        if n == 0 {
+            return None;
+        }
+        let current = self
+            .selected()
+            .and_then(|s| ids.iter().position(|&id| id == s.id));
+        let next = match current {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None if forward => 0,
+            None => n - 1,
+        };
+        let id = ids[next].to_string();
+        self.select_id(&id);
+        self.selected()
+    }
+
     /// Put the dial on `id`, switching band if need be.
     pub fn select_id(&mut self, id: &str) -> bool {
         let Some(station) = self.catalog.get(id) else {
@@ -341,7 +367,13 @@ impl MiniTuner<'_> {
     /// Draw the docked tuner into `area`: a divider, then one or two rows.
     pub fn render(&self, area: Rect, buf: &mut Buffer) {
         let rows = if area.height >= 2 {
-            vec![self.tuning(), self.levels()]
+            // The second row has room to spare for the station key.
+            let mut levels = self.levels();
+            levels.extend([
+                Span::styled("  n", Style::new().fg(Color::Cyan).bold()),
+                Span::styled(" next", Style::new().fg(Color::Gray)),
+            ]);
+            vec![self.tuning(), levels]
         } else {
             vec![[self.tuning(), vec![Span::raw(" ")], self.levels()].concat()]
         };
@@ -647,6 +679,31 @@ mod tests {
         assert_eq!(tuner.band, RadioCategory::SynthRetro);
         assert_eq!(tuner.selected().unwrap().id, "nightride_fm");
         assert!(!tuner.select_id("no_such_station"));
+    }
+
+    #[test]
+    fn cycling_visits_every_station_across_bands() {
+        let mut tuner = RadioTuner::default();
+        let total: usize = RadioCategory::ALL
+            .into_iter()
+            .map(|band| tuner.catalog.band(band).len())
+            .sum();
+        let first = tuner.selected().unwrap().id.clone();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..total {
+            seen.insert(tuner.cycle_station(true).unwrap().id.clone());
+        }
+        assert_eq!(seen.len(), total);
+        assert_eq!(tuner.selected().unwrap().id, first);
+        // Backwards from the first station wraps to the last band.
+        let last = tuner.cycle_station(false).unwrap().id.clone();
+        assert_eq!(tuner.band, RadioCategory::SynthRetro);
+        assert_ne!(last, first);
+        assert_eq!(tuner.cycle_station(true).unwrap().id, first);
+
+        tuner.catalog = RadioCatalog::builtin();
+        tuner.index = usize::MAX;
+        assert!(tuner.cycle_station(true).is_some());
     }
 
     #[test]

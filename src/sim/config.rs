@@ -96,7 +96,7 @@ pub struct SimulationConfig {
     pub sfx_volume: f32,
     /// Loudness of the radio, `0.0..=1.0`.
     pub radio_volume: f32,
-    /// The station the radio dial was last tuned to and played.
+    /// The station the radio dial was last tuned to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_radio_station_id: Option<String>,
     /// Keep a compact tuner in the bottom panel (`d` in the radio tuner).

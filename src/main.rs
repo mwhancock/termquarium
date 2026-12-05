@@ -107,6 +107,8 @@ impl App {
             (None, KeyCode::Char('s')) => self.ui.modal = Some(Modal::Shop),
             (None, KeyCode::Char('b')) => self.ui.modal = Some(Modal::Builder),
             (None, KeyCode::Char('r')) => self.ui.modal = Some(Modal::Radio),
+            (None, KeyCode::Char('n')) => self.cycle_station(true),
+            (None, KeyCode::Char('N')) => self.cycle_station(false),
             (None, KeyCode::Char('f')) => {
                 self.world.feed(self.world.active_food);
             }
@@ -285,6 +287,36 @@ impl App {
             self.world.config.last_radio_station_id = Some(station.id.clone());
             self.world.notify(format!("Tuning in to {}", station.name));
         }
+        self.save_config();
+    }
+
+    /// Step to the next (or previous) station from the main view, while the
+    /// tuner is docked or the radio is on. A radio that's on retunes; one
+    /// that's off just moves its dial.
+    fn cycle_station(&mut self, forward: bool) {
+        let status = self.audio.status();
+        // `radio_enabled` also covers a station that failed to connect.
+        let on = status.radio_on() || self.world.config.radio_enabled;
+        if !on && !self.world.config.tuner_docked {
+            return;
+        }
+        // Count from what's playing, even if the dial was left elsewhere.
+        if status.radio_on()
+            && let Some(id) = &status.station_id
+        {
+            self.ui.radio.select_id(id);
+        }
+        let Some(station) = self.ui.radio.cycle_station(forward).cloned() else {
+            return;
+        };
+        self.audio.dial_click(&self.world.config);
+        if on {
+            self.audio.play_station(&station);
+            self.world.notify(format!("Tuning in to {}", station.name));
+        } else {
+            self.world.notify(format!("Dial set to {}", station.name));
+        }
+        self.world.config.last_radio_station_id = Some(station.id);
         self.save_config();
     }
 
