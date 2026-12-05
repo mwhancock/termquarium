@@ -39,6 +39,10 @@ tank carries on (more gently) while you're away.
   glass. Territorial chases and fin nipping are available as traits too.
 - **Glass climbing:** snails crawl up and down the side glass with their own
   vertical sprites.
+- **Plant and hardscape climbing:** shrimp clamber up rooted plants, rocks,
+  driftwood and caves to explore and graze, then come back down. Algae films
+  over those surfaces too, faster in bright light and nitrate-rich water;
+  grazers clean it off and trimming removes it with the cuttings.
 - **Day and night:** a 24-hour tank clock (lights 08:00–20:00, dusk either
   side) drives diurnal, nocturnal, crepuscular and round-the-clock species.
 - **Breeding:** healthy pairs court and reproduce according to their species:
@@ -281,6 +285,7 @@ src/
     hardscape.rs     Decorations: placement, rendering, pH, shelter, perches
     invertebrates.rs Snails, shrimp, algae, egg clutches, Tank Points
     surface.rs       Glass and floor contact for climbing creatures
+    structures.rs    Climbable plants and hardscape, and the algae on them
     inspect.rs       Creature views, behaviour status and tooltips, picking
     storage.rs       JSON save/restore and offline catch-up
     testdata/        Old-format save used by compatibility tests

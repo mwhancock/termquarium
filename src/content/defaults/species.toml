@@ -375,6 +375,7 @@ color = "light_red"
 locomotion_style = "bottom_hop"
 speed = 1.0
 preferred_zones = ["bottom", "lower"]
+climbs_structures = true
 activity_cycle = "cathemeral"
 shyness = 0.5
 

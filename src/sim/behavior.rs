@@ -1900,6 +1900,7 @@ mod tests {
                 x: 0,
                 y,
                 surface: crate::sim::invertebrates::AlgaeSurface::Glass,
+                hold: None,
                 growth: 1.0,
                 seed: u64::from(y),
             });

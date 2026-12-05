@@ -23,6 +23,7 @@ pub mod nesting;
 pub mod nutrition;
 pub mod predation;
 pub mod storage;
+pub mod structures;
 pub mod surface;
 
 use std::time::Duration;
@@ -78,7 +79,7 @@ pub struct World {
     pub fish: Vec<Fish>,
     /// Cleaner invertebrates: snails and shrimp.
     pub invertebrates: Vec<Invertebrate>,
-    /// Algae patches growing on the glass and substrate.
+    /// Algae patches on the glass, substrate, plants and hardscape.
     pub algae: Vec<AlgaePatch>,
     /// Snail egg clutches incubating on the glass.
     pub egg_clutches: Vec<EggClutch>,

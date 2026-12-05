@@ -387,6 +387,10 @@ pub struct MovementDef {
     /// `0.0`–`1.0`: how keen a bubble player is. With bubbles in reach it
     /// is the chance of joining in during each ten seconds off cooldown.
     pub bubble_play_chance: f32,
+    /// Invertebrates only: climbs plants and hardscape. Omitted: scuttlers
+    /// (`bottom_hop`, `dart_and_hover`) do, crawlers don't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub climbs_structures: Option<bool>,
 }
 
 /// Default [`MovementDef::bubble_play_chance`].
@@ -414,6 +418,7 @@ impl Default for MovementDef {
             stress_glass_surf_threshold: 0.0,
             plays_with_bubbles: false,
             bubble_play_chance: DEFAULT_BUBBLE_PLAY_CHANCE,
+            climbs_structures: None,
         }
     }
 }

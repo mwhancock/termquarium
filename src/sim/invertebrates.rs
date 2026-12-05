@@ -35,6 +35,7 @@ use crate::sim::chemistry::{
 };
 use crate::sim::entities::{ColorVariant, Facing, LifeStage, Pace};
 use crate::sim::nutrition::{appetite, meal_value};
+use crate::sim::structures::{Climb, Hold, Structure, climbs_structures};
 use crate::sim::surface::{Contact, Heading, WallSide};
 
 /// Most algae cells the tank will hold at once.
@@ -49,9 +50,19 @@ pub enum AlgaeSurface {
     Glass,
     /// The top row of substrate.
     Substrate,
+    /// A rooted plant's stem or leaf.
+    Plant,
+    /// A rock, driftwood or other decoration.
+    Hardscape,
 }
 
-/// A patch of algae growing on the glass or the substrate.
+impl AlgaeSurface {
+    pub fn is_structure(self) -> bool {
+        matches!(self, Self::Plant | Self::Hardscape)
+    }
+}
+
+/// A patch of algae growing on the glass, substrate, a plant or hardscape.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlgaePatch {
     pub x: u16,
@@ -61,9 +72,17 @@ pub struct AlgaePatch {
     pub growth: f32,
     /// Stable per-patch seed for procedural detail.
     pub seed: u64,
+    /// The plant or decoration cell it grows on; `x` and `y` follow it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
 }
 
 impl AlgaePatch {
+    /// Whether a cleaner at `(x, y)` can rasp this patch.
+    pub(super) fn within_reach(&self, x: f32, y: f32) -> bool {
+        (f32::from(self.x) - x).abs() <= 1.0 && (f32::from(self.y) - y).abs() <= 1.0
+    }
+
     /// The subtle green glyph for this patch's current growth.
     pub fn glyph(&self) -> char {
         if self.growth >= 0.5 { ';' } else { '"' }
@@ -188,6 +207,12 @@ pub struct Invertebrate {
     /// Shrimp: the column being wandered to when there is nothing to eat.
     #[serde(default)]
     pub wander_x: Option<f32>,
+    /// A visit to a plant or decoration, if one is under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub climb: Option<Climb>,
+    /// Seconds before it will explore another structure.
+    #[serde(default)]
+    pub climb_rest: f32,
     /// Stable per-entity seed.
     pub seed: u64,
     /// Animation phase.
@@ -306,6 +331,8 @@ impl Invertebrate {
             berry_secs: 0.0,
             target: None,
             wander_x: None,
+            climb: None,
+            climb_rest: 0.0,
             seed: rng.random(),
             phase: rand_f32(rng, 0.0, TAU),
             waste_timer: rand_f32(rng, 120.0, 1200.0),
@@ -334,7 +361,7 @@ impl Invertebrate {
             Heading::Down
         };
         match self.surface {
-            Surface::Floor if self.airborne => Contact::Free,
+            Surface::Floor if self.airborne || self.is_on_structure() => Contact::Free,
             Surface::Floor => Contact::Floor,
             Surface::GlassLeft => Contact::Wall {
                 side: WallSide::Left,
@@ -503,6 +530,10 @@ impl Invertebrate {
         awake: f32,
         rng: &mut SmallRng,
     ) {
+        // The world moves climbers (see `crate::sim::structures`).
+        if self.is_on_structure() {
+            return;
+        }
         let drowsy = DROWSY_SPEED + (1.0 - DROWSY_SPEED) * awake.clamp(0.0, 1.0);
         let speed = def.movement.speed * self.life_stage.speed_scale() * drowsy;
         let max_x = width.saturating_sub(1) as f32;
@@ -693,7 +724,7 @@ impl Invertebrate {
             Surface::GlassLeft => self.x = 0.0,
             Surface::GlassRight => self.x = max_x,
             // A shrimp mid-hop stays in the water; it lands on its own.
-            Surface::Floor if !self.airborne => self.y = bottom,
+            Surface::Floor if !self.airborne && !self.is_on_structure() => self.y = bottom,
             Surface::Floor => {}
         }
         if self.surface != Surface::Floor && max_x <= 0.0 {
@@ -934,8 +965,11 @@ impl World {
             return;
         }
 
-        self.grow_algae(dt);
+        let structures = self.structures();
+        self.sync_structure_algae(&structures);
+        self.grow_algae(dt, &structures);
         self.spawn_algae(real_dt);
+        self.spawn_structure_algae(real_dt, &structures);
         self.assign_invertebrate_targets();
 
         let width = self.width;
@@ -952,6 +986,7 @@ impl World {
         let phase = self.light_phase();
 
         for i in 0..self.invertebrates.len() {
+            self.drive_climb(i, dt, &structures);
             let Some(def) = self.registry.species.get(&self.invertebrates[i].species_id) else {
                 continue;
             };
@@ -1070,18 +1105,30 @@ impl World {
         self.tank_points = (self.tank_points + gained).min(MAX_TANK_POINTS);
     }
 
-    pub(super) fn grow_algae(&mut self, dt: f32) {
+    pub(super) fn grow_algae(&mut self, dt: f32, structures: &[Structure]) {
         let hours = dt / 3600.0;
         let suppression = self.algae_suppression();
         let rate =
             ALGAE_GROWTH_PER_HOUR * self.config.algae_growth * (1.0 - suppression).max(0.0) * hours;
+        let conditions = if self.algae.iter().any(|a| a.hold.is_some()) {
+            self.fouling_conditions()
+        } else {
+            0.0
+        };
         for patch in &mut self.algae {
-            patch.growth = (patch.growth + rate).clamp(0.0, 1.0);
+            let factor = match patch.hold {
+                Some(hold) => structures
+                    .iter()
+                    .find(|s| s.host == hold.host)
+                    .map_or(0.0, |s| s.fouling * conditions),
+                None => 1.0,
+            };
+            patch.growth = (patch.growth + rate * factor).clamp(0.0, 1.0);
         }
     }
 
     fn spawn_algae(&mut self, real_dt: f32) {
-        if self.algae.len() >= MAX_ALGAE || real_dt <= 0.0 {
+        if self.open_algae_count() >= MAX_ALGAE || real_dt <= 0.0 {
             return;
         }
         let p = ALGAE_SPAWN_CHANCE_PER_SEC * f64::from(real_dt);
@@ -1089,6 +1136,14 @@ impl World {
             return;
         }
         self.add_algae_patch();
+    }
+
+    /// Patches on the glass and gravel, which have their own limit.
+    pub(super) fn open_algae_count(&self) -> usize {
+        self.algae
+            .iter()
+            .filter(|a| !a.surface.is_structure())
+            .count()
     }
 
     /// Start a fresh algae patch on a random glass or substrate cell.
@@ -1116,6 +1171,7 @@ impl World {
             surface,
             growth: 0.05,
             seed: self.rng.random(),
+            hold: None,
         });
     }
 
@@ -1147,14 +1203,22 @@ impl World {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(p, _)| p);
             let climbs = inv.kind == InvertebrateKind::Snail && def.movement.climbs_glass();
+            let scales = climbs_structures(def);
             let algae = def
                 .diet_profile
                 .grazes_tank_algae
                 .then(|| {
                     self.algae
                         .iter()
-                        // Non-climbers can only reach the bottom row.
-                        .filter(|a| climbs || a.y as f32 >= floor - 1.0)
+                        // Non-climbers can only reach the bottom rows.
+                        .filter(|a| {
+                            let up_there = if a.surface.is_structure() {
+                                scales
+                            } else {
+                                climbs
+                            };
+                            up_there || a.y as f32 >= floor - 1.0
+                        })
                         .map(|a| {
                             (
                                 (a.x as f32, a.y as f32),
@@ -1253,6 +1317,9 @@ impl World {
         for inv in &mut self.invertebrates {
             inv.clamp_to_tank(width, water);
         }
+        let structures = self.structures();
+        self.sync_structure_algae(&structures);
+        self.reseat_climbers(&structures);
         self.algae
             .retain(|a| u32::from(a.x) < u32::from(width) && u32::from(a.y) < u32::from(water));
         self.egg_clutches
@@ -1298,9 +1365,7 @@ fn feed_invertebrate(
         return;
     }
     if let Some(fit) = def.diet_profile.grazing_fit()
-        && let Some(idx) = algae
-            .iter()
-            .position(|a| (a.x as f32 - inv.x).abs() <= 1.0 && (a.y as f32 - inv.y).abs() <= 1.0)
+        && let Some(idx) = algae.iter().position(|a| a.within_reach(inv.x, inv.y))
     {
         let grazed = (GRAZE_PER_SEC * dt).min(algae[idx].growth);
         algae[idx].growth -= grazed;
@@ -1476,6 +1541,7 @@ mod tests {
             x,
             y,
             surface: AlgaeSurface::Substrate,
+            hold: None,
             growth: 1.0,
             seed: 1,
         });

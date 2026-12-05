@@ -176,6 +176,7 @@ invertebrates.
 | `preferred_zones` | `Array<SwimZone>` | `[]` | Vertical/surface bands the species prefers; empty means anywhere in the water column. **No duplicate zones allowed.** |
 | `activity_cycle` | `ActivityCycle` | `"diurnal"` | When the species is awake vs. resting. |
 | `bottom_sifter` | `bool` | `false` | Periodically patrols the substrate nose-down sifting for sunken food. Also marks the species as a bottom-dweller (sensitive to substrate fouling). |
+| `climbs_structures` | `bool` | *(by body plan)* | **Invertebrates only.** Climbs rooted plants and hardscape. Omitted: scuttlers (`bottom_hop`, `dart_and_hover`) do, crawlers don't. |
 | `perch_on_hardscape` | `bool` | `false` | Rests on rocks/slate (`perch` points), egg surfaces, low rooted leaves, or the gravel — preferring to join nearby resting groupmates. |
 | `surface_air_gulper` | `bool` | `false` | Darts to the surface periodically to gulp air (labyrinth fish, corydoras). Frequency scales up to **11×** as tank oxygen drops. |
 | `air_gulp_interval_ticks` | `u32` | `30000` | Mean ticks between air gulps in clean, well-oxygenated water (`30000` ≈ 50 min at 10 ticks/s; `300` ≈ 30 s). **Must be `>= 1` when `surface_air_gulper = true`.** |
@@ -474,7 +475,7 @@ measured from the top-left corner of `sprite`.
 | --- | --- | --- | --- |
 | `shelter_capacity` | `u16` | `0` | Any value `> 0` (or a `"shelter"` point) makes the decoration's footprint provide predator cover for fry and hiding fish. Also increases shop price. *(Note: `cave_spawner` breeding specifically checks for a `"shelter"` point in `[[decor.points]]`.)* |
 | `bubbles_per_minute` | `f32` | `0.0` | Finite `>= 0.0`. Bubble emission rate. **Requires a `[[decor.points]]` entry with `name = "bubbles"` when `> 0.0`.** Any placed decoration with `bubbles_per_minute > 0` boosts tank oxygen by `+0.25` (reducing air-gulping). |
-| `algae_buildup_per_hour` | `f32` | `0.0` | Finite `>= 0.0`. Rate descriptor for surface algae buildup (0–100 scale). |
+| `algae_buildup_per_hour` | `f32` | `0.0` | Finite `>= 0.0`. How readily algae fouls it: `0.35` fouls like a plant, `0` never fouls, effect capped at 3x. |
 | `water_quality_per_hour` | `f32` | `0.0` | Finite (may be positive or negative). Water-quality points added (or removed) per in-game hour (e.g. `0.5` on an Air Stone). |
 | `ph_per_hour` | `f32` | `0.0` | Finite (may be negative or positive). Continuous pH shift per hour, balanced against natural tap-water buffering (`0.10/h` toward neutral pH `7.0`). Equilibrium pH is `7.0 + sum(ph_per_hour) / 0.10`, clamped to `5.5`–`8.5`. For example, one driftwood piece at `-0.05` settles around **pH 6.5**; crushed coral at `+0.06` settles around **pH 7.6**. |
 | `stress_reduction` | `f32` | `0.0` | `0.0`–`1.0`. Fraction of stress reduced for shy fish sheltering within `5` cells of the decoration (or its `"shelter"` point). |

@@ -944,6 +944,10 @@ impl World {
             return result;
         }
 
+        // Algae goes out with the cuttings.
+        let structures = self.structures();
+        self.sync_structure_algae(&structures);
+
         self.tank_points =
             (self.tank_points + f64::from(result.points_awarded)).min(MAX_TANK_POINTS);
         let msg = match (result.trimmed, result.thinned) {

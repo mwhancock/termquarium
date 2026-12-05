@@ -10,6 +10,7 @@ use crate::sim::entities::{Activity, ColorVariant, CreatureRef, Fish, LifeStage}
 use crate::sim::invertebrates::Invertebrate;
 use crate::sim::nutrition::POOR_DIET_VARIETY;
 use crate::sim::predation::{invertebrate_is_vulnerable, is_predator};
+use crate::sim::structures::ClimbPhase;
 use crate::sim::surface::Contact;
 
 /// What a creature is doing, as shown on the inspector card.
@@ -54,6 +55,10 @@ pub enum Status {
     AmbushHunting,
     /// A shrimp carrying eggs.
     Berried,
+    /// Making its way up or down a plant or decoration.
+    Climbing,
+    /// Settled on a plant or decoration.
+    Perching,
     Sick,
     Dead,
 }
@@ -81,6 +86,8 @@ impl Status {
             Self::Hunting => "Hunting",
             Self::AmbushHunting => "Ambush Hunting",
             Self::Berried => "Berried",
+            Self::Climbing => "Climbing",
+            Self::Perching => "Perching",
             Self::Sick => "Sick",
             Self::Dead => "Dead",
         }
@@ -137,6 +144,10 @@ impl Status {
                 "Stalking exposed fry, baby snails or shrimplets. Dense plants, moss and caves keep them safe."
             }
             Self::Berried => "Carrying eggs: a sign of stable, healthy water.",
+            Self::Climbing => {
+                "Clambering over plants and hardscape in search of a meal. Normal, busy behaviour."
+            }
+            Self::Perching => "Settled on a plant or decoration, picking it over. Content.",
             Self::Sick => "Ill. Treat with medicine (m) and fix the water.",
             Self::Dead => "Net it out (c) before it fouls the water.",
         }
@@ -370,6 +381,19 @@ impl World {
             Status::Dead
         } else if inv.berried {
             Status::Berried
+        } else if let Some(climb) = inv.climb.filter(|c| c.is_mounted()) {
+            let grazes = self
+                .registry
+                .species
+                .get(&inv.species_id)
+                .is_some_and(|d| d.diet_profile.grazes_tank_algae);
+            if grazes && self.algae_within_reach(inv) {
+                Status::Grazing
+            } else if climb.phase == ClimbPhase::Perch {
+                Status::Perching
+            } else {
+                Status::Climbing
+            }
         } else if invertebrate_is_vulnerable(inv) && self.in_cover(inv.x, inv.y) {
             Status::Hiding
         } else if inv.target.is_some() {
@@ -446,7 +470,15 @@ impl World {
             nutrition_variety: None,
             note: inv
                 .is_alive()
-                .then(|| self.water_concern(&inv.species_id))
+                .then(|| {
+                    self.water_concern(&inv.species_id).or_else(|| {
+                        let climb = inv.climb.filter(|c| c.is_mounted())?;
+                        self.structures()
+                            .into_iter()
+                            .find(|s| s.host == climb.host)
+                            .map(|s| format!("on the {}", s.name))
+                    })
+                })
                 .flatten(),
             x: inv.x,
             y: inv.y,

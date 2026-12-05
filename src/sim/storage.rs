@@ -88,7 +88,7 @@ use crate::sim::hardscape::{PH_MAX, PH_MIN, PH_NEUTRAL, PlacedDecoration};
 use crate::sim::inspect::creature_name;
 use crate::sim::invertebrates::{
     self, ALGAE_NUTRITION, ALGAE_SPAWN_CHANCE_PER_SEC, AlgaePatch, EggClutch, InvEvent,
-    Invertebrate, MAX_ALGAE, MAX_TANK_POINTS, SNAIL_EGG_INCUBATION_HOURS, WASTE_NUTRITION,
+    Invertebrate, MAX_ALGAE, MAX_TANK_POINTS, SNAIL_EGG_INCUBATION_HOURS, Surface, WASTE_NUTRITION,
     clutch_column, rand_f32,
 };
 use crate::sim::nesting::FishNest;
@@ -1022,12 +1022,15 @@ impl World {
     fn algae_away(&mut self, dt: f32, real_dt: f32) {
         let expected = ALGAE_SPAWN_CHANCE_PER_SEC as f32 * real_dt * AWAY_ALGAE;
         for _ in 0..random_round(expected, &mut self.rng) {
-            if self.algae.len() >= MAX_ALGAE {
+            if self.open_algae_count() >= MAX_ALGAE {
                 break;
             }
             self.add_algae_patch();
         }
-        self.grow_algae(dt * AWAY_ALGAE);
+        let structures = self.structures();
+        self.sync_structure_algae(&structures);
+        self.spawn_structure_algae(real_dt * AWAY_ALGAE, &structures);
+        self.grow_algae(dt * AWAY_ALGAE, &structures);
     }
 
     /// Feed, age and breed the cleanup crew, then place any eggs and
@@ -1047,6 +1050,12 @@ impl World {
             };
             if !inv.is_alive() {
                 continue;
+            }
+            // Whatever it was climbing, it has long since come down.
+            inv.climb = None;
+            inv.airborne = false;
+            if inv.surface == Surface::Floor {
+                inv.y = bottom;
             }
             forage_away(
                 inv,
@@ -1963,6 +1972,8 @@ mod tests {
             seed: 9,
         });
         world.add_algae_patch();
+        let structures = world.structures();
+        world.add_structure_algae(&structures);
         world
     }
 

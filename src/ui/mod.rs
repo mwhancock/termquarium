@@ -21,6 +21,7 @@ use crate::sim::hardscape::PLUME_BUBBLES_PER_MINUTE;
 use crate::sim::inspect::{CreatureInfo, Status};
 use crate::sim::invertebrates::ShopCategory;
 use crate::sim::storage::OfflineReport;
+use crate::sim::structures::{HostKind, HostRef};
 use crate::ui::builder::{BuilderAction, BuilderState, draw_builder};
 use crate::ui::radio::{MiniTuner, RadioTuner, draw_radio};
 use crate::ui::sprites::{SpriteAtlas, sprite_origin};
@@ -73,6 +74,8 @@ const ROTTING_FOOD: Color = Color::Rgb(120, 110, 60);
 const WASTE: Color = Color::Rgb(110, 84, 60);
 const BUBBLE: Color = Color::Rgb(170, 220, 255);
 const ALGAE: Color = Color::Rgb(46, 112, 62);
+/// Algae on plants and hardscape: olive, so it shows against green leaves.
+const FILM: Color = Color::Rgb(128, 122, 48);
 const EGG: Color = Color::Rgb(214, 196, 150);
 const BERRY: Color = Color::Rgb(235, 120, 130);
 const HEART: Color = Color::Rgb(255, 120, 170);
@@ -295,9 +298,26 @@ impl Widget for Tank<'_> {
 
         // A subtle film of algae on the glass and the gravel.
         let algae_style = Style::new().fg(ALGAE);
-        for patch in &world.algae {
+        for patch in world.algae.iter().filter(|a| !a.surface.is_structure()) {
             put(buf, patch.x, patch.y, patch.glyph(), algae_style);
         }
+        // Fouling tints the host's own art, so its shape stays readable; only
+        // a thick patch swaps in the algae glyph.
+        let foul = |buf: &mut Buffer, kind: HostKind, id: u64| {
+            let host = HostRef { kind, id };
+            for patch in &world.algae {
+                if patch.hold.is_some_and(|h| h.host == host)
+                    && patch.x < width
+                    && patch.y < height
+                    && let Some(cell) = buf.cell_mut((area.x + patch.x, area.y + patch.y))
+                {
+                    cell.set_fg(FILM);
+                    if patch.growth >= 0.75 {
+                        cell.set_char(patch.glyph());
+                    }
+                }
+            }
+        };
 
         // Background hardscape (river rocks, slate, driftwood, caves, castle).
         let visible_water = water_rows.min(height);
@@ -307,6 +327,7 @@ impl Widget for Tank<'_> {
                 && def.placement.layer == Layer::Background
             {
                 atlas.draw_decoration(placed, def, world.tick, area, width, visible_water, buf);
+                foul(buf, HostKind::Hardscape, placed.id);
             }
         }
 
@@ -314,6 +335,7 @@ impl Widget for Tank<'_> {
         for plant in world.visible_plants() {
             if let Some(def) = world.registry.plants.get(&plant.species_id) {
                 atlas.draw_plant(plant, def, world.tick, area, width, visible_water, buf);
+                foul(buf, HostKind::Plant, plant.id);
             }
         }
 
@@ -370,6 +392,7 @@ impl Widget for Tank<'_> {
                 && def.placement.layer == Layer::Foreground
             {
                 atlas.draw_decoration(placed, def, world.tick, area, width, visible_water, buf);
+                foul(buf, HostKind::Hardscape, placed.id);
             }
         }
 
@@ -1354,6 +1377,7 @@ fn status_color(status: Status) -> Color {
         Status::GuardingNest => EGG,
         Status::Territorial | Status::FinNipping => Color::LightMagenta,
         Status::Grazing => WEED,
+        Status::Climbing | Status::Perching => Color::LightCyan,
         Status::Hunting | Status::AmbushHunting => Color::LightRed,
         Status::Berried => BERRY,
         Status::Hiding => WEED,
@@ -2571,5 +2595,32 @@ mod tests {
         };
         let vivid = r.max(g).max(b) - r.min(g).min(b);
         assert!(vivid > 130, "a conditioned fish should glow: {r},{g},{b}");
+    }
+
+    #[test]
+    fn algae_tints_its_host_without_reshaping_it() {
+        let mut world = World::with_seed(80, 24, 3);
+        world.fish.clear();
+        world.invertebrates.clear();
+        world.plants.clear();
+        world.decorations.clear();
+        world.algae.clear();
+        world.place_decoration("flat_slate", 30).unwrap();
+        let clean = render_ui(100, 30, &world, &UiState::default());
+        let structures = world.structures();
+        for _ in 0..8 {
+            world.add_structure_algae(&structures);
+        }
+        let filmed = |t: &Terminal<TestBackend>| {
+            let cells = t.backend().buffer().content();
+            cells.iter().filter(|c| c.fg == FILM).count()
+        };
+        let light = render_ui(100, 30, &world, &UiState::default());
+        assert_eq!(filmed(&light), 8);
+        assert_eq!(screen_text(&light), screen_text(&clean));
+
+        world.algae.iter_mut().for_each(|a| a.growth = 1.0);
+        let heavy = render_ui(100, 30, &world, &UiState::default());
+        assert_ne!(screen_text(&heavy), screen_text(&clean));
     }
 }
