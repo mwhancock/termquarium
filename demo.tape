@@ -39,7 +39,9 @@ Set Theme {
 Hide
 Type "./target/release/termquarium --no-audio"
 Enter
-Sleep 1.5s
+Sleep 2s
+type " "
+sleep 1s
 Show
 
 # Let the tank run and show swimming, plants, and bubbles
