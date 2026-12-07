@@ -39,6 +39,28 @@ pub enum Modal {
     Builder,
     /// The internet radio tuner (`r`).
     Radio,
+    /// Substrate sculpting (`e`): shape mounds and dips in the tank floor.
+    Sculpt,
+}
+
+/// The sculpting brush and where it points (see [`Modal::Sculpt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SculptState {
+    /// Column under the brush.
+    pub x: u16,
+    pub tool: crate::sim::terrain::Sculpt,
+    /// Columns either side of `x` the brush reaches.
+    pub radius: u16,
+}
+
+impl Default for SculptState {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            tool: crate::sim::terrain::Sculpt::Raise,
+            radius: 2,
+        }
+    }
 }
 
 /// Transient UI state the simulation does not need to know about.
@@ -53,6 +75,8 @@ pub struct UiState {
     pub away: Option<OfflineReport>,
     /// Tab and highlight of [`Modal::Builder`].
     pub builder: BuilderState,
+    /// Brush of [`Modal::Sculpt`].
+    pub sculpt: SculptState,
     /// Band and dial position of [`Modal::Radio`].
     pub radio: RadioTuner,
     /// What the sound system is doing, refreshed every frame.
@@ -164,8 +188,77 @@ pub fn draw(frame: &mut Frame, world: &World, ui: &mut UiState) {
                 draw_decoration_marker(frame.buffer_mut(), inner, world, id);
             }
         }
+        Some(Modal::Sculpt) => draw_sculpt(frame, inner, world, &ui.sculpt),
         None => {}
     }
+}
+
+/// The sculpting overlay: a brush marker on the ground and a key bar along
+/// the top of the tank.
+fn draw_sculpt(frame: &mut Frame, tank: Rect, world: &World, brush: &SculptState) {
+    let buf = frame.buffer_mut();
+    let width = tank.width.min(world.width);
+    let lo = brush.x.saturating_sub(brush.radius);
+    let hi = brush
+        .x
+        .saturating_add(brush.radius)
+        .min(width.saturating_sub(1));
+    for x in lo..=hi.max(lo) {
+        if x >= width {
+            break;
+        }
+        let ground = world.floor_row(x);
+        let y = ground.saturating_sub(u16::from(x != brush.x));
+        let (glyph, bold) = if x == brush.x {
+            ('▼', true)
+        } else {
+            ('·', false)
+        };
+        if y < tank.height
+            && let Some(cell) = buf.cell_mut((tank.x + x, tank.y + y))
+        {
+            let mut style = Style::new().fg(MARKER);
+            if bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            cell.set_char(glyph).set_style(style);
+        }
+    }
+
+    let tools: Vec<Span> = crate::sim::terrain::Sculpt::ALL
+        .iter()
+        .map(|&t| {
+            if t == brush.tool {
+                Span::styled(
+                    format!(" {} ", t.label()),
+                    Style::new().fg(Color::Black).bg(Color::LightCyan).bold(),
+                )
+            } else {
+                Span::styled(format!(" {} ", t.label()), Style::new().fg(Color::White))
+            }
+        })
+        .collect();
+    let mut spans = vec![Span::styled(
+        " SCULPT ",
+        Style::new().fg(Color::Black).bg(Color::LightYellow).bold(),
+    )];
+    spans.extend(tools);
+    spans.push(Span::styled(
+        format!(
+            " brush {} · height {}/{} ",
+            brush.radius * 2 + 1,
+            world.terrain_height(brush.x),
+            world.terrain_cap()
+        ),
+        Style::new().fg(Color::LightCyan),
+    ));
+    spans.push(Span::styled(
+        "←→ move  ↑ raise  ↓ lower  s smooth  Tab tool  [ ] brush  0 flatten  mouse drag  Esc done",
+        Style::new().fg(Color::Gray),
+    ));
+    let bar = Rect::new(tank.x, tank.y, tank.width, 1.min(tank.height));
+    frame.render_widget(Clear, bar);
+    frame.render_widget(Paragraph::new(Line::from(spans)), bar);
 }
 
 /// The water colour for the lights right now: deep blue by day, violet at
@@ -296,6 +389,25 @@ impl Widget for Tank<'_> {
             }
         }
 
+        // Mounds of gravel piled above the flat floor.
+        for x in 0..width {
+            let height = world.terrain_height(x);
+            for k in 0..height {
+                let Some(y) = (water_rows - 1).checked_sub(k) else {
+                    break;
+                };
+                let top = k + 1 == height;
+                let color = dim_color(if top { SAND } else { PEBBLE }, floor_light);
+                put(
+                    buf,
+                    x,
+                    y,
+                    world.substrate_glyph(x, if top { 0 } else { 1 }),
+                    Style::new().fg(color),
+                );
+            }
+        }
+
         // A subtle film of algae on the glass and the gravel.
         let algae_style = Style::new().fg(ALGAE);
         for patch in world.algae.iter().filter(|a| !a.surface.is_structure()) {
@@ -326,7 +438,17 @@ impl Widget for Tank<'_> {
             if let Some(def) = world.registry.decor.get(&placed.decor_id)
                 && def.placement.layer == Layer::Background
             {
-                atlas.draw_decoration(placed, def, world.tick, area, width, visible_water, buf);
+                let lift = world.terrain_height(placed.x);
+                atlas.draw_decoration(
+                    placed,
+                    def,
+                    world.tick,
+                    area,
+                    width,
+                    visible_water,
+                    lift,
+                    buf,
+                );
                 foul(buf, HostKind::Hardscape, placed.id);
             }
         }
@@ -334,7 +456,8 @@ impl Widget for Tank<'_> {
         // Living aquatic plants grow up from the substrate (or float at the surface).
         for plant in world.visible_plants() {
             if let Some(def) = world.registry.plants.get(&plant.species_id) {
-                atlas.draw_plant(plant, def, world.tick, area, width, visible_water, buf);
+                let rows = world.plant_rows(plant).min(visible_water);
+                atlas.draw_plant(plant, def, world.tick, area, width, rows, buf);
                 foul(buf, HostKind::Plant, plant.id);
             }
         }
@@ -391,7 +514,17 @@ impl Widget for Tank<'_> {
             if let Some(def) = world.registry.decor.get(&placed.decor_id)
                 && def.placement.layer == Layer::Foreground
             {
-                atlas.draw_decoration(placed, def, world.tick, area, width, visible_water, buf);
+                let lift = world.terrain_height(placed.x);
+                atlas.draw_decoration(
+                    placed,
+                    def,
+                    world.tick,
+                    area,
+                    width,
+                    visible_water,
+                    lift,
+                    buf,
+                );
                 foul(buf, HostKind::Hardscape, placed.id);
             }
         }
@@ -844,6 +977,14 @@ fn draw_help(frame: &mut Frame) {
         Line::from(vec![
             Span::raw("           ").bold(),
             Span::raw("content packs (←→ tabs, ↑↓, Enter)"),
+        ]),
+        Line::from(vec![
+            Span::raw("  e        ").bold(),
+            Span::raw("sculpt the substrate: ←→ move, ↑↓ raise/"),
+        ]),
+        Line::from(vec![
+            Span::raw("           ").bold(),
+            Span::raw("lower, s smooth, Tab tool, [ ] brush, mouse"),
         ]),
         Line::from(vec![
             Span::raw("   in b    ").bold(),
@@ -2203,6 +2344,49 @@ mod tests {
     }
 
     #[test]
+    fn sculpted_ground_is_drawn_and_the_sculpt_bar_shows() {
+        let size = tank_size(Size::new(120, 40));
+        let mut world = World::with_seed(size.width, size.height, 43);
+        let flat = screen_text(&render_ui(120, 40, &world, &UiState::default()));
+        for _ in 0..6 {
+            world.sculpt(60, crate::sim::terrain::Sculpt::Raise, 4);
+        }
+        let ui = UiState {
+            modal: Some(Modal::Sculpt),
+            sculpt: SculptState {
+                x: 60,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let terminal = render_ui(120, 40, &world, &ui);
+        let text = screen_text(&terminal);
+        assert!(text.contains("SCULPT") && text.contains("Smooth"));
+        assert!(text.contains('▼'), "brush marker");
+        assert_ne!(
+            flat,
+            screen_text(&render_ui(120, 40, &world, &UiState::default()))
+        );
+
+        // The mound shows gravel glyphs above the flat floor.
+        let tank = tank_rect(Size::new(120, 40));
+        let buf = terminal.backend().buffer();
+        let above = tank.y + world.floor_row(60) + 1;
+        let glyph = buf[(tank.x + 60, above)].symbol().to_string();
+        assert!(
+            glyph == world.substrate_glyph(60, 1).to_string()
+                || glyph == world.substrate_glyph(60, 0).to_string(),
+            "expected gravel at the mound's top, found {glyph:?}"
+        );
+
+        for (w, h) in [(0, 0), (1, 1), (10, 5), (30, 8), (200, 6)] {
+            let size = tank_size(Size::new(w, h));
+            let world = World::with_seed(size.width, size.height, 44);
+            render_ui(w, h, &world, &ui);
+        }
+    }
+
+    #[test]
     fn builder_tabs_render_their_contents() {
         let size = tank_size(Size::new(120, 40));
         let world = World::with_seed(size.width, size.height, 41);
@@ -2216,10 +2400,21 @@ mod tests {
             "Aquascape & Spawn",
             "Free build",
             "In the tank",
+            "Sculpt substrate",
             "Place hardscape",
-            "Spawn fish",
         ] {
             assert!(text.contains(needle), "aquascape tab missing {needle:?}");
+        }
+        // The long list of hardscape pushes the rest below the fold.
+        let headings: String = builder::builder_rows(&world, builder::BuilderTab::Aquascape)
+            .iter()
+            .map(|r| r.line.to_string())
+            .collect();
+        for needle in ["Plant ──", "Spawn fish", "Spawn invertebrates"] {
+            assert!(
+                headings.contains(needle),
+                "aquascape tab missing {needle:?}"
+            );
         }
         ui.builder = builder_on(builder::BuilderTab::Parameters);
         let text = screen_text(&render_ui(120, 40, &world, &ui));

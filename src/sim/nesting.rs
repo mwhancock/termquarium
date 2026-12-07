@@ -148,13 +148,12 @@ impl World {
             ReproductionMode::CaveSpawner => nearest(self.free_caves(), x, y),
             ReproductionMode::BubbleNester => {
                 // Under floating plants if there are any, else right above.
-                let water_rows = self.water_rows();
                 let floating = self.visible_plants().filter_map(|p| {
                     let d = self.registry.plants.get(&p.species_id)?;
                     if d.placement != PlantPlacement::Floating {
                         return None;
                     }
-                    let (l, r, _, _) = p.footprint(d, water_rows)?;
+                    let (l, r, _, _) = p.footprint(d, self.plant_rows(p))?;
                     Some((f32::from(l + r) * 0.5, 0.0))
                 });
                 let spot = nearest(floating, x, y)

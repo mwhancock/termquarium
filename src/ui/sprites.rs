@@ -502,6 +502,7 @@ impl SpriteAtlas {
         area: Rect,
         width: u16,
         water_rows: u16,
+        lift: u16,
         buf: &mut Buffer,
     ) {
         if width == 0 || water_rows == 0 {
@@ -514,7 +515,7 @@ impl SpriteAtlas {
         let Some(frame) = compiled.frame(Facing::Right, anim_tick) else {
             return;
         };
-        let (origin_x, origin_y) = decoration_origin(placed, def, water_rows);
+        let (origin_x, origin_y) = decoration_origin(placed, def, water_rows, lift);
         let max_x = i32::from(width);
         let max_y = i32::from(water_rows);
 

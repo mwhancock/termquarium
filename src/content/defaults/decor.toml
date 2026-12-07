@@ -230,3 +230,252 @@ y = 0
 shelter_capacity = 3
 algae_buildup_per_hour = 0.4
 stress_reduction = 0.5
+
+
+# ── Rock and wood variants ──────────────────────────────────────────────────
+# Different shapes, sizes and orientations to build a layout from. The ids
+# above are kept as they are so existing tanks and custom packs keep working.
+
+[[decor]]
+id = "boulder"
+name = "Boulder"
+description = "A big rounded boulder. Anchors an aquascape and leaves a ledge for moss."
+
+[decor.sprite]
+frames = [[
+  '    _____    ',
+  '  _/     \_  ',
+  ' /    o    \ ',
+  '/___________\',
+]]
+anchor = { x = 6, y = 3 }
+color = "#7d7f86"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "perch"
+x = 6
+y = 0
+
+[[decor.points]]
+name = "plant"
+x = 3
+y = 1
+
+[[decor.points]]
+name = "shelter"
+x = 6
+y = 3
+
+[decor.stats]
+shelter_capacity = 1
+algae_buildup_per_hour = 0.45
+
+
+[[decor]]
+id = "pebbles"
+name = "Pebble Cluster"
+description = "A scatter of small stones for the front of the tank. Corydoras rest between them."
+
+[decor.sprite]
+frames = [[
+  '   .-.    ',
+  '.-(___)-._',
+]]
+anchor = { x = 5, y = 1 }
+color = "#a09a8c"
+
+[decor.placement]
+zone = "bottom"
+layer = "foreground"
+
+[[decor.points]]
+name = "perch"
+x = 4
+y = 0
+
+[decor.stats]
+algae_buildup_per_hour = 0.3
+
+
+[[decor]]
+id = "rock_spire"
+name = "Rock Spire"
+description = "A tall jagged stack of stone that breaks up the skyline of the tank."
+
+[decor.sprite]
+frames = [[
+  '   /\   ',
+  '  /  \  ',
+  '  |  |_ ',
+  ' /|  | \',
+  ' ||__|_|',
+  '/______\',
+]]
+anchor = { x = 4, y = 5 }
+color = "#8a8f98"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "perch"
+x = 3
+y = 0
+
+[[decor.points]]
+name = "plant"
+x = 1
+y = 5
+
+[decor.stats]
+algae_buildup_per_hour = 0.4
+
+
+[[decor]]
+id = "branch_twig"
+name = "Twig Branch"
+description = "A small forked twig of wood. Fine tannins, and just enough cover for fry."
+
+[decor.sprite]
+frames = [[
+  ' \  Y   ',
+  '  \/ \/ ',
+  '   \_/  ',
+  '___/=\__',
+]]
+anchor = { x = 4, y = 3 }
+color = "#8b5a2b"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "plant"
+x = 1
+y = 3
+
+[[decor.points]]
+name = "shelter"
+x = 4
+y = 3
+
+[decor.stats]
+shelter_capacity = 1
+algae_buildup_per_hour = 0.25
+ph_per_hour = -0.02
+stress_reduction = 0.1
+
+
+[[decor]]
+id = "driftwood_left"
+name = "Driftwood Branch (left)"
+description = "Angled bogwood leaning the other way, for a layout that mirrors itself."
+
+[decor.sprite]
+frames = [[
+  ' \  Y      ',
+  '  \/ \     ',
+  '   \==\=   ',
+  '    \===\  ',
+  '   _\====/_',
+]]
+anchor = { x = 7, y = 4 }
+color = "#8b5a2b"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "plant"
+x = 4
+y = 4
+
+[[decor.points]]
+name = "shelter"
+x = 6
+y = 4
+
+[decor.stats]
+shelter_capacity = 2
+algae_buildup_per_hour = 0.3
+ph_per_hour = -0.05
+stress_reduction = 0.2
+
+
+[[decor]]
+id = "root_tangle"
+name = "Root Tangle"
+description = "Knotted mangrove-style roots with plenty of nooks. Leaches tannins slowly."
+
+[decor.sprite]
+frames = [[
+  ' \ | /  \ |  ',
+  '  \|/ /\ \|/ ',
+  ' _/|\/  \/|\_',
+  '/__|__\/__|__',
+]]
+anchor = { x = 6, y = 3 }
+color = "#6e4a2a"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "plant"
+x = 6
+y = 3
+
+[[decor.points]]
+name = "shelter"
+x = 6
+y = 2
+
+[decor.stats]
+shelter_capacity = 3
+algae_buildup_per_hour = 0.3
+ph_per_hour = -0.04
+stress_reduction = 0.35
+
+
+[[decor]]
+id = "fallen_log"
+name = "Fallen Log"
+description = "A hollow log lying on its side. Shy bottom-dwellers like to sleep inside it."
+
+[decor.sprite]
+frames = [[
+  '  ________    ',
+  ' /  ____  \__ ',
+  '(  (____)  __)',
+  ' \________/   ',
+]]
+anchor = { x = 7, y = 3 }
+color = "#7a5230"
+
+[decor.placement]
+zone = "bottom"
+layer = "background"
+
+[[decor.points]]
+name = "shelter"
+x = 5
+y = 2
+
+[[decor.points]]
+name = "perch"
+x = 6
+y = 0
+
+[decor.stats]
+shelter_capacity = 2
+algae_buildup_per_hour = 0.3
+ph_per_hour = -0.03
+stress_reduction = 0.3

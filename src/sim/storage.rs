@@ -93,6 +93,7 @@ use crate::sim::invertebrates::{
 };
 use crate::sim::nesting::FishNest;
 use crate::sim::nutrition::{appetite, meal_value};
+use crate::sim::terrain;
 use crate::sim::{QUALITY_DECAY_PER_TICK, TEMP_MAX, TEMP_MIN, World};
 
 /// File name of the save inside the data directory.
@@ -211,6 +212,9 @@ struct SaveFile<'a> {
     placed_decorations: Cow<'a, [PlacedDecoration]>,
     #[serde(default)]
     nests: Cow<'a, [FishNest]>,
+    /// Extra rows of substrate per column. Older saves have a flat floor.
+    #[serde(default)]
+    terrain: Cow<'a, [u8]>,
     /// Seconds into the tank lights' day. Older saves start mid-morning.
     #[serde(default = "default_clock")]
     clock_secs: f32,
@@ -270,6 +274,7 @@ impl<'a> SaveFile<'a> {
             decorations: Cow::Borrowed(&world.obstacles),
             placed_decorations: Cow::Borrowed(&world.decorations),
             nests: Cow::Borrowed(&world.nests),
+            terrain: Cow::Borrowed(&world.terrain),
             clock_secs: world.clock_secs,
             temp_baseline: Some(world.temp_baseline_c),
             active_food: world.active_food,
@@ -307,6 +312,12 @@ impl<'a> SaveFile<'a> {
         world.invertebrates = self.invertebrates.into_owned();
         world.egg_clutches = self.egg_clutches.into_owned();
         world.nests = self.nests.into_owned();
+        world.terrain = self
+            .terrain
+            .iter()
+            .take(usize::from(u16::MAX))
+            .map(|&h| h.min(terrain::MAX_TERRAIN_HEIGHT as u8))
+            .collect();
         world.temp_baseline_c = self
             .temp_baseline
             .filter(|t| t.is_finite())
@@ -1975,6 +1986,56 @@ mod tests {
         let structures = world.structures();
         world.add_structure_algae(&structures);
         world
+    }
+
+    #[test]
+    fn sculpted_substrate_round_trips_and_old_saves_stay_flat() {
+        use crate::sim::terrain::Sculpt;
+        let path = scratch_path("terrain");
+        let mut world = World::with_seed(80, 24, 41);
+        for _ in 0..4 {
+            world.sculpt(30, Sculpt::Raise, 3);
+        }
+        let profile = world.terrain_profile();
+        assert!(profile.iter().any(|&h| h > 0));
+        save(&world, &path, 1_700_000_000).unwrap();
+        let (loaded, _) = load(
+            &path,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+        )
+        .unwrap()
+        .expect("a save was written");
+        assert_eq!(loaded.terrain_profile(), profile);
+
+        // A save from before substrate sculpting has no `terrain` at all.
+        fs::write(&path, LEGACY_SAVE).unwrap();
+        let (legacy, _) = load(
+            &path,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+        )
+        .unwrap()
+        .expect("the legacy save loads");
+        assert!(!legacy.has_terrain());
+    }
+
+    #[test]
+    fn hand_edited_terrain_is_clamped() {
+        let path = scratch_path("terrain-clamp");
+        let mut world = World::with_seed(80, 24, 42);
+        world.terrain = vec![255; 200];
+        save(&world, &path, 1_700_000_000).unwrap();
+        let (loaded, _) = load(
+            &path,
+            SimulationConfig::default(),
+            ContentRegistry::builtin(),
+        )
+        .unwrap()
+        .expect("a save was written");
+        let cap = loaded.terrain_cap();
+        assert!(cap > 0);
+        assert!(loaded.terrain_profile().iter().all(|&h| h == cap));
     }
 
     #[test]

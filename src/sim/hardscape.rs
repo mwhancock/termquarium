@@ -75,11 +75,13 @@ pub fn decor_price(def: &DecorationDef) -> u32 {
 }
 
 /// Top-left `(origin_x, origin_y)` of a placed decoration's sprite in water
-/// coordinates.
+/// coordinates. `lift` is how many rows of substrate are piled under the
+/// anchor column; decorations on the bottom stand on top of it.
 pub fn decoration_origin(
     placed: &PlacedDecoration,
     def: &DecorationDef,
     water_rows: u16,
+    lift: u16,
 ) -> (i32, i32) {
     let sprite = &def.sprite;
     let w = sprite.width().max(1) as i32;
@@ -95,7 +97,7 @@ pub fn decoration_origin(
         Zone::Lower => {
             ((i32::from(water_rows) * 3) / 4).min(i32::from(water_rows).saturating_sub(1))
         }
-        Zone::Bottom => i32::from(water_rows).saturating_sub(1),
+        Zone::Bottom => i32::from(water_rows).saturating_sub(1) - i32::from(lift),
     };
     let origin_y = anchor_y - ay;
     (origin_x, origin_y)
@@ -181,7 +183,7 @@ impl World {
         if self.width == 0 || water_rows == 0 {
             return None;
         }
-        let (ox, oy) = decoration_origin(placed, def, water_rows);
+        let (ox, oy) = decoration_origin(placed, def, water_rows, self.terrain_height(placed.x));
         let w = def.sprite.width().max(1) as i32;
         let h = def.sprite.height().max(1) as i32;
         let max_x = i32::from(self.width - 1);
@@ -220,7 +222,7 @@ impl World {
             return None;
         }
         let pt = def.points.iter().find(|p| p.name == point_name)?;
-        let (ox, oy) = decoration_origin(placed, def, water_rows);
+        let (ox, oy) = decoration_origin(placed, def, water_rows, self.terrain_height(placed.x));
         let px = (ox + i32::from(pt.x)).clamp(0, i32::from(self.width - 1)) as f32;
         let py = (oy + i32::from(pt.y)).clamp(0, i32::from(water_rows - 1)) as f32;
         Some((px, py))
@@ -317,7 +319,6 @@ impl World {
     /// mature broad-leaf plants like Amazon Sword) for substrate/leaf-spawners
     /// like Angelfish.
     pub fn egg_laying_surfaces(&self) -> Vec<(f32, f32)> {
-        let water_rows = self.water_rows();
         let mut surfaces: Vec<(f32, f32)> = self
             .visible_decorations()
             .filter_map(|placed| {
@@ -333,7 +334,7 @@ impl World {
             if !def.effects.egg_surface {
                 continue;
             }
-            if let Some((left, right, top, bottom)) = plant.footprint(def, water_rows) {
+            if let Some((left, right, top, bottom)) = plant.footprint(def, self.plant_rows(plant)) {
                 let cx = f32::from(left + right) * 0.5;
                 let cy = f32::from(top + bottom) * 0.5;
                 surfaces.push((cx, cy));
@@ -361,6 +362,7 @@ impl World {
         let width = self.width;
         let water_rows = self.water_rows();
         let mut new_bubbles: Vec<(f32, f32)> = Vec::new();
+        let profile = self.terrain_profile();
 
         for placed in &mut self.decorations {
             if !placed.is_visible(width, water_rows) {
@@ -378,7 +380,8 @@ impl World {
                     let interval = (60.0 / def.stats.bubbles_per_minute).max(0.15);
                     placed.bubble_timer = interval * self.rng.random_range(0.7..=1.3);
                     if let Some(pt) = def.points.iter().find(|p| p.name == "bubbles") {
-                        let (ox, oy) = decoration_origin(placed, def, water_rows);
+                        let lift = profile.get(usize::from(placed.x)).copied().unwrap_or(0);
+                        let (ox, oy) = decoration_origin(placed, def, water_rows, lift);
                         let bx = (ox + i32::from(pt.x)).clamp(0, i32::from(width - 1)) as f32;
                         let by = (oy + i32::from(pt.y)).clamp(0, i32::from(water_rows - 1)) as f32;
                         new_bubbles.push((bx, by));
@@ -595,5 +598,32 @@ mod tests {
         let before = world.decoration_count("flat_slate");
         assert!(world.buy("flat_slate").is_ok());
         assert_eq!(world.decoration_count("flat_slate"), before + 1);
+    }
+    #[test]
+    fn rock_and_wood_variants_are_all_on_offer() {
+        let world = World::with_seed(100, 30, 8);
+        assert!(world.registry.issues().is_empty(), "built-ins load cleanly");
+        let items = world.shop_items();
+        for id in [
+            "boulder",
+            "pebbles",
+            "rock_spire",
+            "branch_twig",
+            "driftwood_left",
+            "root_tangle",
+            "fallen_log",
+        ] {
+            assert!(items.iter().any(|i| i.species_id == id), "{id} missing");
+            let def = world.registry.decor.get(id).unwrap();
+            assert!(def.sprite.width() > 1 && def.sprite.height() > 1);
+        }
+        // The mirrored branch really is a mirror: same size, other lean.
+        let a = world.registry.decor.get("driftwood").unwrap();
+        let b = world.registry.decor.get("driftwood_left").unwrap();
+        assert_eq!(
+            (a.sprite.width(), a.sprite.height()),
+            (b.sprite.width(), b.sprite.height())
+        );
+        assert_ne!(a.sprite.frames, b.sprite.frames);
     }
 }

@@ -25,6 +25,7 @@ pub mod predation;
 pub mod storage;
 pub mod structures;
 pub mod surface;
+pub mod terrain;
 
 use std::time::Duration;
 
@@ -128,6 +129,9 @@ pub struct World {
     flora_seeded_to: u16,
     /// Seed for the static substrate pattern.
     substrate_seed: u64,
+    /// Extra rows of substrate piled on each column (see [`terrain`]). May be
+    /// longer than the tank so a narrow window does not forget the far side.
+    terrain: Vec<u8>,
     rng: SmallRng,
 }
 
@@ -201,6 +205,7 @@ impl World {
             active_food: FoodKind::default(),
             flora_seeded_to: 0,
             substrate_seed: seed,
+            terrain: Vec::new(),
             rng: SmallRng::seed_from_u64(seed),
         }
     }
@@ -394,6 +399,7 @@ impl World {
         self.step_flora(sim_dt);
         self.step_invertebrates(sim_dt, real_dt);
         self.step_hearts(real_dt);
+        self.ground_creatures();
     }
 
     /// Update the tank interior size and clamp every entity into it.
@@ -440,6 +446,8 @@ impl World {
         self.clamp_invertebrates();
         self.clamp_particles();
         self.clamp_hearts();
+        // Last, so it sees everything else already inside the tank.
+        self.settle_on_terrain();
     }
 }
 

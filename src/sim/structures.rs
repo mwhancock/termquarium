@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::content::{FishSpeciesDef, PlantArt, PlantPlacement, Sprite};
+use crate::content::{FishSpeciesDef, PlantArt, PlantPlacement, Sprite, Zone};
 use crate::sim::World;
 use crate::sim::hardscape::decoration_origin;
 use crate::sim::invertebrates::{
@@ -239,15 +239,21 @@ impl World {
             let Some(def) = self.registry.decor.get(&placed.decor_id) else {
                 continue;
             };
-            let (ox, oy) = decoration_origin(placed, def, water_rows);
+            let (ox, oy) =
+                decoration_origin(placed, def, water_rows, self.terrain_height(placed.x));
             let host = HostRef {
                 kind: HostKind::Hardscape,
                 id: placed.id,
             };
             let fouling = (def.stats.algae_buildup_per_hour / TYPICAL_BUILDUP).clamp(0.0, 3.0);
             let cells = drawn_cells(&def.sprite).map(|(c, r)| (ox + c, oy + r));
+            // Standing on a mound, the structure's own floor is higher.
+            let rows = match def.placement.zone {
+                Zone::Bottom => water_rows - self.terrain_height(placed.x).min(water_rows - 1),
+                _ => water_rows,
+            };
             out.extend(structure_from(
-                host, &def.name, placed.x, fouling, cells, width, water_rows,
+                host, &def.name, placed.x, fouling, cells, width, rows,
             ));
         }
         for plant in self.visible_plants() {
@@ -258,16 +264,17 @@ impl World {
                 continue;
             }
             let x = i32::from(plant.x);
-            let floor = i32::from(water_rows) - 1;
+            let rows = self.plant_rows(plant);
+            let floor = i32::from(rows) - 1;
             let cells: Vec<(i32, i32)> = match &def.art {
-                PlantArt::Segmented(_) => (0..plant.rendered_height(def, water_rows))
+                PlantArt::Segmented(_) => (0..plant.rendered_height(def, rows))
                     .map(|seg| (x, floor - i32::from(seg)))
                     .collect(),
                 PlantArt::Staged(art) => {
                     let sprite = &art.stages[plant.stage_index(def)];
                     let last = sprite.width().max(1) as i32 - 1;
                     let left = x - i32::from(sprite.anchor.x).min(last);
-                    let top = i32::from(water_rows) - sprite.height() as i32;
+                    let top = i32::from(rows) - sprite.height() as i32;
                     drawn_cells(sprite)
                         .map(|(c, r)| (left + c, top + r))
                         .collect()
@@ -284,7 +291,7 @@ impl World {
                 1.0,
                 cells.into_iter(),
                 width,
-                water_rows,
+                rows,
             ));
         }
         out

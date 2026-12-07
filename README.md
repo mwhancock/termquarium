@@ -63,6 +63,12 @@ tank carries on (more gently) while you're away.
   fish, cleaners, plants and decorations.
 
 ### Builder, sound and radio
+- **Substrate sculpting** (`e`, or the first row of the builder's Aquascape tab)
+  shapes the floor: `←`/`→` move the brush, `↑`/`↓` raise and lower, `s` smooths,
+  `Tab` picks the tool, `[`/`]` resize the brush and `0` levels the floor. With the
+  mouse, left-drag uses the tool, right-drag digs, middle-drag smooths and the
+  wheel resizes the brush. Plants, rocks, food and creatures follow the ground,
+  and the shape is saved with the tank.
 - **Builder** (`b`) has three tabs: **Aquascape & Spawn**, **Parameters** and
   **Content Packs**. Free Build mode places and spawns at no cost.
 - **Settings** on the Parameters tab apply live: simulation speed, heater,
@@ -168,6 +174,7 @@ cargo test live_radio -- --ignored --nocapture
 | `t`              | Trim overgrown plants                            |
 | `s`              | Open the shop (spend Tank Points)                |
 | `b`              | Open the builder (aquascape, settings, content)  |
+| `e`              | Sculpt the substrate (mounds, dips, slopes)      |
 | `r`              | Open the radio tuner                             |
 | `n` / `N`        | Next / previous station (tuner docked or radio on) |
 | `Tab`            | Inspect next living creature                     |

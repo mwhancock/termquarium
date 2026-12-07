@@ -72,6 +72,10 @@ impl App {
             self.handle_radio_key(key.code);
             return;
         }
+        if self.ui.modal == Some(Modal::Sculpt) {
+            self.handle_sculpt_key(key.code);
+            return;
+        }
         match (self.ui.modal, key.code) {
             (Some(Modal::Away), KeyCode::Enter | KeyCode::Char(' ')) => self.close_modal(),
             // Shop navigation.
@@ -106,6 +110,7 @@ impl App {
             (None, KeyCode::Char('?')) => self.ui.modal = Some(Modal::Help),
             (None, KeyCode::Char('s')) => self.ui.modal = Some(Modal::Shop),
             (None, KeyCode::Char('b')) => self.ui.modal = Some(Modal::Builder),
+            (None, KeyCode::Char('e')) => self.start_sculpting(),
             (None, KeyCode::Char('r')) => self.ui.modal = Some(Modal::Radio),
             (None, KeyCode::Char('n')) => self.cycle_station(true),
             (None, KeyCode::Char('N')) => self.cycle_station(false),
@@ -166,6 +171,7 @@ impl App {
                     self.world.config.free_build = !self.world.config.free_build;
                     self.save_config();
                 }
+                Some(BuilderAction::Sculpt) => self.start_sculpting(),
                 Some(BuilderAction::Placed(id)) => {
                     self.world.remove_decoration(id);
                 }
@@ -199,6 +205,63 @@ impl App {
                 }
                 _ => {}
             },
+            _ => {}
+        }
+    }
+
+    /// Enter substrate sculpting, with the brush in the middle of the tank
+    /// the first time.
+    fn start_sculpting(&mut self) {
+        let last = self.world.width.saturating_sub(1);
+        self.ui.sculpt.x = if self.ui.sculpt.x == 0 {
+            self.world.width / 2
+        } else {
+            self.ui.sculpt.x
+        }
+        .min(last);
+        self.ui.modal = Some(Modal::Sculpt);
+    }
+
+    /// Keys while sculpting: the arrows move the brush and raise or lower the
+    /// ground under it.
+    fn handle_sculpt_key(&mut self, code: KeyCode) {
+        let last = self.world.width.saturating_sub(1);
+        let brush = &mut self.ui.sculpt;
+        let step = |x: u16, dx: i32| (i32::from(x) + dx).clamp(0, i32::from(last)) as u16;
+        match code {
+            KeyCode::Esc | KeyCode::Char('e' | 'q') => self.close_modal(),
+            KeyCode::Left | KeyCode::Char('h') => brush.x = step(brush.x, -1),
+            KeyCode::Right | KeyCode::Char('l') => brush.x = step(brush.x, 1),
+            KeyCode::PageUp | KeyCode::Char('H') => brush.x = step(brush.x, -5),
+            KeyCode::PageDown | KeyCode::Char('L') => brush.x = step(brush.x, 5),
+            KeyCode::Home => brush.x = 0,
+            KeyCode::End => brush.x = last,
+            KeyCode::Tab => brush.tool = brush.tool.cycle(true),
+            KeyCode::BackTab => brush.tool = brush.tool.cycle(false),
+            KeyCode::Char('[') => brush.radius = brush.radius.saturating_sub(1),
+            KeyCode::Char(']') => {
+                brush.radius = (brush.radius + 1).min(sim::terrain::MAX_BRUSH_RADIUS);
+            }
+            KeyCode::Up | KeyCode::Char('k' | '+' | '=') => {
+                self.world
+                    .sculpt(brush.x, sim::terrain::Sculpt::Raise, brush.radius);
+            }
+            KeyCode::Down | KeyCode::Char('j' | '-' | '_') => {
+                self.world
+                    .sculpt(brush.x, sim::terrain::Sculpt::Lower, brush.radius);
+            }
+            KeyCode::Char('s') => {
+                self.world
+                    .sculpt(brush.x, sim::terrain::Sculpt::Smooth, brush.radius);
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                self.world.sculpt(brush.x, brush.tool, brush.radius);
+            }
+            KeyCode::Char('0') | KeyCode::Delete | KeyCode::Backspace
+                if self.world.flatten_terrain() =>
+            {
+                self.world.notify("Substrate levelled flat");
+            }
             _ => {}
         }
     }
@@ -388,6 +451,10 @@ impl App {
     /// A left click in the tank inspects the creature under the pointer, or
     /// closes the inspector when it lands on open water.
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.ui.modal == Some(Modal::Sculpt) {
+            self.sculpt_with_mouse(mouse);
+            return;
+        }
         if self.ui.modal.is_some() || mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return;
         }
@@ -406,6 +473,42 @@ impl App {
         let x = f32::from(mouse.column - tank.x);
         let y = f32::from(mouse.row - tank.y);
         self.ui.selected = self.world.creature_at(x, y);
+    }
+
+    /// Click or drag in the tank while sculpting: the left button uses the
+    /// selected tool, the right button digs and the middle button smooths.
+    fn sculpt_with_mouse(&mut self, mouse: MouseEvent) {
+        use sim::terrain::Sculpt;
+        let tool =
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left)
+                | MouseEventKind::Drag(MouseButton::Left) => self.ui.sculpt.tool,
+                MouseEventKind::Down(MouseButton::Right)
+                | MouseEventKind::Drag(MouseButton::Right) => Sculpt::Lower,
+                MouseEventKind::Down(MouseButton::Middle)
+                | MouseEventKind::Drag(MouseButton::Middle) => Sculpt::Smooth,
+                MouseEventKind::ScrollUp => {
+                    self.ui.sculpt.radius =
+                        (self.ui.sculpt.radius + 1).min(sim::terrain::MAX_BRUSH_RADIUS);
+                    return;
+                }
+                MouseEventKind::ScrollDown => {
+                    self.ui.sculpt.radius = self.ui.sculpt.radius.saturating_sub(1);
+                    return;
+                }
+                _ => return,
+            };
+        let Ok((cols, rows)) = terminal::size() else {
+            return;
+        };
+        let tank = ui::tank_rect(Size::new(cols, rows));
+        if !tank.contains(ratatui::layout::Position::new(mouse.column, mouse.row)) {
+            return;
+        }
+        let x = mouse.column - tank.x;
+        self.ui.sculpt.x = x.min(self.world.width.saturating_sub(1));
+        self.world
+            .sculpt(self.ui.sculpt.x, tool, self.ui.sculpt.radius);
     }
 
     /// Select the next (or previous) living creature for the inspector.

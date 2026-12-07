@@ -503,6 +503,12 @@ impl World {
 
         self.spawn_waste(dt);
 
+        // Particles come to rest on the ground under them, not just the
+        // flat floor, so they settle on mounds and in dips.
+        let profile = self.terrain_profile();
+        let ground =
+            |x: f32| bottom - f32::from(profile.get(x.round() as usize).copied().unwrap_or(0));
+
         for food in &mut self.food {
             let props = food_props(food.kind);
             match &mut food.settled_secs {
@@ -518,8 +524,9 @@ impl World {
                     food.drift_phase = (food.drift_phase + dt * 1.7) % std::f32::consts::TAU;
                     food.x = (food.x + food.drift_phase.sin() * props.drift * dt).clamp(0.0, max_x);
                     food.y += props.sink_speed * dt;
-                    if food.y >= bottom {
-                        food.y = bottom;
+                    let rest = ground(food.x);
+                    if food.y >= rest {
+                        food.y = rest;
                         food.settled_secs = Some(0.0);
                     }
                 }
@@ -532,8 +539,9 @@ impl World {
                 Some(secs) => *secs += dt,
                 None => {
                     waste.y += WASTE_SINK_SPEED * dt;
-                    if waste.y >= bottom {
-                        waste.y = bottom;
+                    let rest = ground(waste.x);
+                    if waste.y >= rest {
+                        waste.y = rest;
                         waste.settled_secs = Some(0.0);
                     }
                 }

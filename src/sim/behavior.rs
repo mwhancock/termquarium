@@ -418,18 +418,18 @@ impl World {
     /// Places a percher may rest: perches on rocks and slate, broad leaves,
     /// and the low leaves of rooted plants.
     fn rest_spots(&self) -> Vec<(f32, f32)> {
-        let water_rows = self.water_rows();
         let mut spots = self.resting_perches();
         spots.extend(self.egg_laying_surfaces());
         for plant in self.visible_plants() {
             let Some(def) = self.registry.plants.get(&plant.species_id) else {
                 continue;
             };
-            let Some((left, right, top, bottom)) = plant.footprint(def, water_rows) else {
+            let Some((left, right, top, bottom)) = plant.footprint(def, self.plant_rows(plant))
+            else {
                 continue;
             };
             // Rooted and tall enough to have a leaf above the gravel.
-            if bottom + 2 >= water_rows && top + 1 < bottom {
+            if bottom + 2 >= self.plant_rows(plant) && top + 1 < bottom {
                 let cx = f32::from(left + right) * 0.5;
                 spots.push((cx, f32::from(bottom) - 1.0));
             }

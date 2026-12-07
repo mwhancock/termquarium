@@ -133,6 +133,8 @@ impl BuilderState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BuilderAction {
     ToggleFreeBuild,
+    /// Open the substrate sculpting mode.
+    Sculpt,
     /// A placed decoration, by its placed id: move or remove it.
     Placed(u64),
     /// Place or spawn a catalog entry, by content id.
@@ -206,6 +208,25 @@ fn aquascape_rows(world: &World) -> Vec<BuilderRow> {
         action: Some(BuilderAction::ToggleFreeBuild),
         detail: "Place and spawn without spending Tank Points.".into(),
     }];
+
+    let relief = if world.has_terrain() {
+        format!(
+            "up to {} rows high",
+            world.terrain_profile().into_iter().max().unwrap_or(0)
+        )
+    } else {
+        "flat".to_string()
+    };
+    rows.push(BuilderRow {
+        line: Line::from(vec![
+            Span::styled("Sculpt substrate…      ", Style::new().fg(Color::White)),
+            Span::styled(relief, Style::new().fg(Color::LightCyan)),
+        ]),
+        action: Some(BuilderAction::Sculpt),
+        detail: "Enter (or e) to shape mounds, dips and slopes in the floor. \
+                 Plants, rocks and creatures follow the ground."
+            .into(),
+    });
 
     rows.push(BuilderRow::heading("── In the tank ──"));
     if world.decorations.is_empty() {
@@ -552,9 +573,12 @@ mod tests {
         assert_eq!(state.list().selected(), Some(0), "starts on free build");
         state.move_selection(&rows, 1);
         let i = state.list().selected().unwrap();
+        assert!(matches!(rows[i].action, Some(BuilderAction::Sculpt)));
+        state.move_selection(&rows, 1);
+        let i = state.list().selected().unwrap();
         assert!(rows[i].action.is_some(), "landed on a heading");
         assert!(matches!(rows[i].action, Some(BuilderAction::Placed(_))));
-        state.move_selection(&rows, -2);
+        state.move_selection(&rows, -3);
         let last = rows.iter().rposition(|r| r.action.is_some()).unwrap();
         assert_eq!(state.list().selected(), Some(last), "wraps to the bottom");
     }

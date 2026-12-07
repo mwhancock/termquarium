@@ -412,7 +412,6 @@ impl World {
     /// is no room.
     fn offshoot_column(&mut self, parent_id: u64) -> Option<u16> {
         let width = self.width;
-        let water_rows = self.water_rows();
         let parent = self.plants.iter().find(|p| p.id == parent_id)?;
         let def = self.registry.plants.get(&parent.species_id)?;
         if let Some(max) = def.growth.max_count
@@ -434,7 +433,7 @@ impl World {
                 around(def.growth.spread_distance.unwrap_or(DRIFT_DISTANCE))
             }
             SpreadMode::HorizontalMat => {
-                let (left, right, _, _) = parent.footprint(def, water_rows)?;
+                let (left, right, _, _) = parent.footprint(def, self.plant_rows(parent))?;
                 vec![
                     i32::from(left) - 1 - reach_right,
                     i32::from(right) + 1 + reach_left,
@@ -452,7 +451,7 @@ impl World {
                 if (d.placement == PlantPlacement::Floating) != floating {
                     return None;
                 }
-                let (l, r, _, _) = p.footprint(d, water_rows)?;
+                let (l, r, _, _) = p.footprint(d, self.plant_rows(p))?;
                 Some((i32::from(l), i32::from(r)))
             })
             .collect();
@@ -643,7 +642,7 @@ impl World {
             return true;
         }
         match &def.art {
-            PlantArt::Segmented(_) => plant.rendered_height(def, water_rows) >= 5,
+            PlantArt::Segmented(_) => plant.rendered_height(def, self.plant_rows(plant)) >= 5,
             PlantArt::Staged(art) => {
                 let sprite = &art.stages[plant.stage_index(def)];
                 sprite.width() >= 3 && sprite.height() >= 2
@@ -665,7 +664,9 @@ impl World {
             if !self.plant_provides_cover(plant, def) {
                 return false;
             }
-            let Some((left_x, right_x, top_y, bottom_y)) = plant.footprint(def, water_rows) else {
+            let Some((left_x, right_x, top_y, bottom_y)) =
+                plant.footprint(def, self.plant_rows(plant))
+            else {
                 return false;
             };
             x >= f32::from(left_x) - 1.0
@@ -687,7 +688,8 @@ impl World {
                 if !self.plant_provides_cover(plant, def) {
                     return None;
                 }
-                let (left_x, right_x, top_y, bottom_y) = plant.footprint(def, water_rows)?;
+                let (left_x, right_x, top_y, bottom_y) =
+                    plant.footprint(def, self.plant_rows(plant))?;
                 let cx = x.clamp(f32::from(left_x), f32::from(right_x));
                 let cy = y.clamp(f32::from(top_y), f32::from(bottom_y));
                 Some((cx, cy))
@@ -715,7 +717,7 @@ impl World {
             if def.placement == PlantPlacement::Floating {
                 continue;
             }
-            if let Some((left_x, right_x, _, _)) = plant.footprint(def, water_rows) {
+            if let Some((left_x, right_x, _, _)) = plant.footprint(def, self.plant_rows(plant)) {
                 let lo = usize::from(left_x).min(width - 1);
                 let hi = usize::from(right_x).min(width - 1);
                 for slot in &mut covered[lo..=hi] {
@@ -743,7 +745,7 @@ impl World {
             if def.placement != PlantPlacement::Floating {
                 continue;
             }
-            if let Some((left_x, right_x, _, _)) = plant.footprint(def, water_rows) {
+            if let Some((left_x, right_x, _, _)) = plant.footprint(def, self.plant_rows(plant)) {
                 let lo = usize::from(left_x).min(width - 1);
                 let hi = usize::from(right_x).min(width - 1);
                 for slot in &mut covered[lo..=hi] {
@@ -799,7 +801,9 @@ impl World {
             let Some(def) = self.registry.plants.get(&plant.species_id) else {
                 continue;
             };
-            let Some((left_x, right_x, top_y, bottom_y)) = plant.footprint(def, water_rows) else {
+            let Some((left_x, right_x, top_y, bottom_y)) =
+                plant.footprint(def, self.plant_rows(plant))
+            else {
                 continue;
             };
             if plant.is_height_overgrown(def, water_rows) {
