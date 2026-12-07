@@ -2,6 +2,23 @@
 name = "termquarium"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+description = "A small, living ASCII aquarium for your terminal: fish that grow, breed, hunt and die, with water chemistry, day/night cycles and optional sound"
+license = "MIT"
+repository = "https://github.com/mwhancock/termquarium"
+readme = "README.md"
+keywords = ["aquarium", "terminal", "tui", "simulation", "ascii"]
+categories = ["games", "simulation", "command-line-utilities"]
+# README.md and docs/ are pulled in by unit tests (`include_str!`), so they must
+# ship. assets/ (a 2 MB demo GIF), demo.tape and the Nix flake stay out.
+include = [
+    "/src/**",
+    "/docs/**",
+    "/README.md",
+    "/LICENSE",
+    "/Cargo.toml",
+    "/Cargo.lock",
+]
 
 [features]
 default = ["audio"]
