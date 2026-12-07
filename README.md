@@ -56,19 +56,29 @@ tank carries on (more gently) while you're away.
   Duckweed and Hornwort grow. Vallisneria, Amazon Sword and Java Fern send
   runners, Java Moss creeps as a mat and floating plants drift; Anacharis only
   grows upward. Dense surface mats dim the tank.
-- **Hardscape:** River Rock, Flat Slate Stone, Driftwood Branch, Rock Cave,
-  Castle, Treasure Chest and Air Stone provide shelter, perches, egg sites or
-  bubbles; driftwood slowly lowers pH.
+- **Hardscape:** fourteen built-in pieces provide shelter, perches, egg sites
+  or bubbles, and wood slowly lowers pH.
+  - *Rock:* River Rock, Boulder, Pebble Cluster, Rock Spire, Flat Slate Stone
+    and Rock Cave.
+  - *Wood:* Driftwood Branch, its mirror image Driftwood Branch (left), Twig
+    Branch, Root Tangle and Fallen Log.
+  - *Other:* Castle, Treasure Chest and Air Stone.
+  - Pieces on the bottom stand on top of any substrate mound under their
+    anchor column. Pieces higher in the water don't move.
 - **Tank Points:** earned over time and from trimming, and spent in the shop on
   fish, cleaners, plants and decorations.
 
 ### Builder, sound and radio
-- **Substrate sculpting** (`e`, or the first row of the builder's Aquascape tab)
-  shapes the floor: `←`/`→` move the brush, `↑`/`↓` raise and lower, `s` smooths,
-  `Tab` picks the tool, `[`/`]` resize the brush and `0` levels the floor. With the
-  mouse, left-drag uses the tool, right-drag digs, middle-drag smooths and the
-  wheel resizes the brush. Plants, rocks, food and creatures follow the ground,
-  and the shape is saved with the tank.
+- **Substrate sculpting** (`e`, or the *Sculpt substrate…* row of the builder's
+  Aquascape tab) shapes the floor one column at a time: `←`/`→` move the brush,
+  `↑`/`↓` raise and lower, `s` smooths, `Tab` picks the tool, `[`/`]` resize the
+  brush and `0` levels the floor. With the mouse, left-drag uses the selected
+  tool, right-drag digs, middle-drag smooths and the wheel resizes the brush.
+  Mounds are at most 8 rows high and never more than a third of the water
+  depth, so a short tank gets lower hills. Rooted plants and bottom hardscape
+  sit on the new ground (a plant on a mound has less water above it), settled
+  food and waste rest on it, and fish, snails and shrimp are kept out of it.
+  The shape is saved with the tank and survives resizing the window.
 - **Builder** (`b`) has three tabs: **Aquascape & Spawn**, **Parameters** and
   **Content Packs**. Free Build mode places and spawns at no cost.
 - **Settings** on the Parameters tab apply live: simulation speed, heater,
@@ -90,14 +100,15 @@ Files live in `$XDG_DATA_HOME/termquarium/`, or `~/.local/share/termquarium/`:
 
 | Path          | Contents                                                |
 | ------------- | ------------------------------------------------------- |
-| `save.json`   | The tank: creatures, eggs, plants, decor, water, points |
+| `save.json`   | The tank: creatures, eggs, plants, decor, substrate shape, water, points |
 | `config.toml` | Settings                                                |
 | `radio.toml`  | Your own stations (a commented starter is written)      |
 | `content/`    | Custom species, plants and decorations                  |
 
 The tank autosaves every 60 seconds and on a clean exit. Saves are written to a
 temporary file and renamed into place. A save that can't be loaded is renamed to
-`save.unreadable-<time>.json` and a new tank is started.
+`save.unreadable-<time>.json` and a new tank is started. Saves from before
+substrate sculpting load with a flat floor.
 
 On start-up the tank catches up on the time it was closed (up to 24 hours by
 default) at gentler rates, and shows a summary if you were gone at least a
@@ -146,6 +157,9 @@ Arch and Nix). For a silent build with no audio dependencies at all:
 ```sh
 cargo run --release --no-default-features
 ```
+
+The tests also load the README's TOML example and every TOML example in
+`docs/custom-content.md`, so those stay valid as the schema changes.
 
 One opt-in test streams a real station at zero volume, to check the device,
 the network and the decoder end to end:
@@ -196,6 +210,17 @@ cargo test live_radio -- --ignored --nocapture
   - On a parameter: `+`/`=`/`.`/`>` step up, `-`/`_`/`,`/`<` step down,
     `Enter`/`Space` cycle.
   - On the **Content Packs** tab: `r` hot-reloads custom content from disk.
+  - On *Sculpt substrate…* in the Aquascape tab, `Enter` opens sculpt mode.
+- **Sculpt mode (`e`):** the brush is a `▼` on the ground with `·` marking
+  its reach, and a bar along the top of the tank shows the tool, brush width and
+  height under the brush. `←`/`→` or `h`/`l` move it 1 column, `PageUp`/`PageDown`
+  or `H`/`L` move it 5, and `Home`/`End` jump to the walls. `↑`/`k`/`+` raise
+  and `↓`/`j`/`-` lower the ground under the brush. `s` smooths. `Enter`/`Space`
+  applies the selected tool (`Tab`/`Shift+Tab` cycle Raise, Lower and Smooth).
+  `[`/`]` shrink or grow the brush (1 to 13 columns wide). `0`, `Delete` or
+  `Backspace` levels the whole floor. `e`/`q`/`Esc` finish. With the mouse, drag
+  across the tank: left uses the selected tool, right digs, middle smooths and
+  the wheel resizes the brush.
 - **Radio tuner (`r`):** `←`/`→`, `Tab`/`Shift+Tab` or `h`/`l` switch band;
   `↑`/`↓` or `k`/`j` turn the dial; `Enter`/`Space` play the station under the
   needle (or stop it if it's already playing); `+`/`-` or `]`/`[` radio
@@ -236,7 +261,8 @@ An `id` matching a built-in replaces it. Press `r` on the Builder's **Content
 Packs** tab to reload. Bad files or entries are skipped and listed there.
 
 The **[Custom Content & Modding Guide](docs/custom-content.md)** covers the full
-schema, recipes, sprite and glass-climbing art, and troubleshooting.
+schema, recipes, sprite and glass-climbing art, how decorations sit on a
+sculpted floor, and troubleshooting.
 
 Radio stations go in `radio.toml` (restart to load). Each `[[station]]` takes
 `id`, `name`, `category` (one of the four bands), `url` and an optional
@@ -252,7 +278,8 @@ flake.nix            Author's Nix devshell (see Running and testing)
 docs/
   custom-content.md  Custom content & modding guide (schema, recipes, sprites)
 src/
-  main.rs            App: terminal setup, event loop, fixed-timestep stepping
+  main.rs            App: terminal setup, event loop, fixed-timestep stepping,
+                     key and mouse handling (including sculpt mode)
   audio/
     mod.rs           AudioManager: non-blocking front end, audio thread that
                      owns the sound device, silent stand-in without the
@@ -281,12 +308,17 @@ src/
     nutrition.rs     Diet log, nutrition variety, conditioning, growth
     flora.rs         Plant growth, spreading, overgrowth and trimming
     hardscape.rs     Decorations: placement, rendering, pH, shelter, perches
+    terrain.rs       Substrate relief: per-column heights, sculpting brush,
+                     and re-seating creatures, food and algae on the ground
     invertebrates.rs Snails, shrimp, algae, egg clutches, Tank Points
     surface.rs       Glass and floor contact for climbing creatures
-    structures.rs    Climbable plants and hardscape, and the algae on them
+    structures.rs    Climbable plants and hardscape (on the sculpted floor),
+                     and the algae on them
     inspect.rs       Creature views, behaviour status and tooltips, picking
-    storage.rs       JSON save/restore and offline catch-up
-    testdata/        Old-format save used by compatibility tests
+    storage.rs       JSON save/restore (including the substrate profile) and
+                     offline catch-up
+    testdata/        Old-format save used by compatibility tests (pre-sculpting
+                     saves load flat)
   content/
     mod.rs           ContentRegistry: built-ins + user TOML, never fails to load
     schema.rs        Serde schema for species / plants / decor
@@ -295,8 +327,10 @@ src/
     defaults/        Built-in species.toml, plants.toml, decor.toml
   ui/
     mod.rs           Tank, HUD, inspector, help, shop, feed and "away" modals,
-                     lighting tints, aerator bubble streams
-    builder.rs       Tabbed builder overlay (List + ListState rows)
+                     sculpt brush overlay, substrate mounds, lighting tints,
+                     aerator bubble streams
+    builder.rs       Tabbed builder overlay (List + ListState rows), including
+                     the Sculpt substrate… entry
     radio.rs         Radio tuner modal: band switch, dial, readout, VU bars
     sprites.rs       Multi-line ASCII sprite compilation, tinting, rendering
 ```
@@ -305,10 +339,35 @@ The simulation knows nothing about the terminal: the UI tells `World` the
 interior size via `resize`, and every entity is clamped in bounds, so shrinking
 the window can never push a fish out of the tank.
 
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Open an issue first for
+anything large, so the approach can be agreed before you write it. Keep pull
+requests focused on one change, and include a test where behaviour changes.
+
+- **Don't break existing data.** Add new fields to `save.json` with
+  `#[serde(default)]` (see the `terrain` field in `src/sim/storage.rs`), so
+  older saves still load, and keep `config.toml` keys optional. Custom TOML
+  packs reject unknown fields, so new schema fields must have defaults and
+  existing `id`s must keep working. Old-format saves are covered by tests in
+  `src/sim/storage.rs`.
+- **Check before you push:**
+
+  ```sh
+  cargo test
+  cargo test --no-default-features  # silent build, no audio dependencies
+  cargo clippy
+  ```
+
+- **Modders:** species, plants and decorations are data, not code. See the
+  [Custom Content & Modding Guide](docs/custom-content.md) for the schema and
+  recipes. If you change the schema, update that guide too, since its examples
+  are tested.
+
 ## Development
 
-termquarium was built with AI coding agents under human direction and design
-guidance, with human testing and review.
+termquarium was built with AI coding agents, with human direction, design
+decisions, testing and review.
 
 ## License
 

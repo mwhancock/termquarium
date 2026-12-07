@@ -393,9 +393,9 @@ Choose one of two styles via `style`:
 
 | Value | Behaviour in simulation |
 | --- | --- |
-| `"rooted"` | Anchored to the substrate (bottom water row). Auto-seeded in new tanks proportionally to `spawn_weight`. Dissolves nearby settled waste particles (`±2.5` columns) as roots take up nutrients. Counts toward **height overgrowth** (`> 75%` of water rows) and **floor coverage overgrowth** (`> 45%` of tank width). |
+| `"rooted"` | Anchored to the substrate (the top of the ground in its column, which is the bottom water row on a flat floor and higher on a sculpted mound). Auto-seeded in new tanks proportionally to `spawn_weight`. Dissolves nearby settled waste particles (`±2.5` columns) as roots take up nutrients. Counts toward **height overgrowth** (`> 75%` of water rows) and **floor coverage overgrowth** (`> 45%` of tank width). |
 | `"floating"` | Anchored to the water surface (`row 0`). Not auto-seeded; buy or place in the shop/builder. Gets an **extra nitrate and ammonia drawdown bonus** (see below) and serves as a preferred anchor for `bubble_nester` fish. Counts toward **surface canopy overgrowth** (`> 40%` of tank width). |
-| `"attached"` | Currently anchors on the bottom row like `"rooted"`, except it is not auto-seeded in new tanks. Reserved for future attachment onto decoration `"plant"` anchor points. |
+| `"attached"` | Currently anchors on the ground like `"rooted"` (including on a sculpted mound), except it is not auto-seeded in new tanks. Reserved for future attachment onto decoration `"plant"` anchor points. |
 
 #### `[plant.growth]` (`PlantGrowth`)
 
@@ -462,6 +462,8 @@ their drawn cells connect to the substrate. Floating plants can't.
 - Trimming a plant removes the algae on the parts cut off.
 - Which invertebrates climb is set by `movement.climbs_structures`. Of the
   built-ins, only Cherry Shrimp do.
+- On a sculpted floor, decorations and rooted plants are climbed and fouled
+  where they now stand, on top of the mound.
 
 ---
 
@@ -488,6 +490,57 @@ Files live in `content/decor/*.toml`.
 | `zone` | `Zone` | `"bottom"` | Vertical anchor band: `"surface"` (`row 0`), `"upper"` (`25%` down), `"middle"` (`50%` down), `"lower"` (`75%` down), or `"bottom"` (substrate row). |
 | `layer` | `Layer` | `"background"` | `"background"` (fish swim in front of it — rocks, driftwood, caves, castles) or `"foreground"` (drawn in front of fish — air stones, treasure chests). |
 | `max_count` | `u16` | `0` | Maximum instances allowed in one tank. `0` = unlimited. |
+
+#### Decorations on a sculpted floor
+
+Players can pile up mounds and dig dips in the tank floor (`e` in-game, or
+*Sculpt substrate…* in the Builder's **Aquascape & Spawn** tab). The floor is a
+height per column, from `0` (flat) up to `8` rows, and never more than a third
+of the water depth. Your content needs no extra fields for it. The `[decor.*]`
+tables are unchanged, and a `[[decor]]` entry behaves like this:
+
+- **`zone = "bottom"`** decorations stand on top of the ground at their
+  *anchor column*, so their sprite, `[[decor.points]]` (perches, shelter, plant
+  spots, bubbles) and the algae on them all rise and fall with the mound. Only
+  that one column is measured, so a wide piece on a steep slope can overhang
+  the lower side.
+- **Every other zone** (`"surface"`, `"upper"`, `"middle"`, `"lower"`) hangs at
+  its fixed depth and ignores the floor.
+- Re-sculpting under a placed piece moves it to the new ground straight away.
+  The piece's own column in the save never changes.
+
+Rooted plants ride the same ground. A plant on a mound sees a shorter tank
+above it, so its stems and stage art are drawn from the top of the mound.
+Floating plants ignore the floor.
+
+Because the lift comes from `anchor`, the advice under **Anchor points &
+coordinates** matters more than ever: with `anchor.y = height - 1` a piece rests
+flush on the ground wherever it is placed.
+
+#### Built-in rock and wood variants
+
+The built-in `decor.toml` ships fourteen pieces. These are the ones to copy
+from when you want your own shape:
+
+| `id` | Name | Notes |
+| --- | --- | --- |
+| `rock` | River Rock | Small stone with `perch`, `plant` and `shelter` points. |
+| `boulder` | Boulder | Big rounded rock with `perch`, `plant` (a moss ledge) and `shelter` points. |
+| `pebbles` | Pebble Cluster | Low `foreground` scatter with a `perch` point, for corydoras. |
+| `rock_spire` | Rock Spire | Tall and narrow, breaks up the skyline; `perch` and `plant` points. |
+| `flat_slate` | Flat Slate Stone | Flat; `egg_surface` and `perch` points for slate spawners. |
+| `rock_cave` | Rock Cave | `shelter` point, so it counts as a spawning cave. |
+| `driftwood` | Driftwood Branch | Leans right; `shelter` point; lowers pH (`ph_per_hour = -0.05`). |
+| `driftwood_left` | Driftwood Branch (left) | The same size, leaning the other way. |
+| `branch_twig` | Twig Branch | Small fork; `plant` and `shelter` points, light tannins. |
+| `root_tangle` | Root Tangle | Wide mangrove roots with three shelter slots. |
+| `fallen_log` | Fallen Log | Hollow log lying on its side with a `shelter` point. |
+| `castle`, `treasure_chest`, `air_stone` | | Ornaments. The chest and air stone are `foreground` and have a `bubbles` point. |
+
+The first six ids have been in the game since the beginning, so existing tanks
+and custom packs keep working. Decorations are not flipped when placed. A
+mirrored layout needs a separate entry, as `driftwood_left` is for `driftwood`.
+To tweak a built-in, give your entry the same `id` and it replaces it.
 
 #### `[[decor.points]]` (`AnchorPoint`)
 
@@ -973,6 +1026,8 @@ On the right glass heading down, the first frame above is drawn as
 - **Substrate decorations (`zone = "bottom"`):** Set `anchor.y = height - 1`
   (the bottom row) and `anchor.x = width / 2`. If you leave `anchor` at the
   default `{ x = 0, y = 0 }`, a 4-line rock will sink 3 rows below the gravel!
+  On a sculpted floor the anchor cell sits on the top of the ground in the
+  anchor column, so the piece rises with any mound under it.
 - **Staged plants:** `anchor.x` centres the sprite horizontally on the plant's
   column; vertical placement is automatic (bottom-aligned for `rooted`/`attached`,
   top-aligned at row `0` for `floating`).
