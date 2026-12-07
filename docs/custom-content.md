@@ -173,6 +173,10 @@ invertebrates.
 | --- | --- | --- | --- |
 | `locomotion_style` | `LocomotionStyle` | `"cruise"` | See enum values below. For invertebrates, `"bottom_hop"` and `"dart_and_hover"` select the shrimp scuttler body plan; all other styles select the snail crawler body plan. |
 | `speed` | `f32` | `2.0` | Finite `>= 0.0`. Adult cruising speed in cells/sec (scaled by life stage: Fry `0.65×`, Juvenile `0.90×`, Adult `1.0×`, Elder `0.75×`). |
+| `speed_variance` | `f32` | `0.12` | `0.0`–`1.0`. How much individual fish differ from the species norm: each is permanently up to this share faster/slower, and turns more/less sharply. Derived from the fish's seed, so it survives save/load. `0.0` makes all fish identical. |
+| `dash_speed_multiplier` | `f32` | `2.2` | `1.0`–`4.0`. Speed multiplier while dashing when spooked (tank-wide frights, bolting for cover or the glass) or when fry flee a hunter. `1.0` never dashes. |
+| `dash_secs` | `f32` | `1.6` | Finite `>= 0.0`. Length of a dash in sim seconds (`0.0` never dashes). |
+| `dash_cooldown_secs` | `f32` | `8.0` | Finite `>= 0.0`. Sim seconds after a dash ends before the fish can dash again. |
 | `preferred_zones` | `Array<SwimZone>` | `[]` | Vertical/surface bands the species prefers; empty means anywhere in the water column. **No duplicate zones allowed.** |
 | `activity_cycle` | `ActivityCycle` | `"diurnal"` | When the species is awake vs. resting. |
 | `bottom_sifter` | `bool` | `false` | Periodically patrols the substrate nose-down sifting for sunken food. Also marks the species as a bottom-dweller (sensitive to substrate fouling). |

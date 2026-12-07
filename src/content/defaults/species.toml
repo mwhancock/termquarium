@@ -10,7 +10,9 @@
 # special-cases a species id. Every table and key is optional except `id`,
 # `name` and `[species.sprite]`.
 #
-#   [species.movement]      locomotion_style, speed, preferred_zones,
+#   [species.movement]      locomotion_style, speed, speed_variance,
+#                           dash_speed_multiplier, dash_secs,
+#                           dash_cooldown_secs, preferred_zones,
 #                           activity_cycle, bottom_sifter, perch_on_hardscape,
 #                           surface_air_gulper, air_gulp_interval_ticks,
 #                           shyness, stress_glass_surf_threshold,
@@ -54,6 +56,10 @@ mask = ['     ', 'rr   ']
 [species.movement]
 locomotion_style = "dart_and_hover"
 speed = 4.0
+speed_variance = 0.10
+dash_speed_multiplier = 2.8
+dash_secs = 1.4
+dash_cooldown_secs = 6.0
 preferred_zones = ["upper", "middle"]
 activity_cycle = "diurnal"
 # Bolts for plants or driftwood when startled, or when big fish are about
@@ -117,6 +123,10 @@ mask = ['t   ']
 [species.movement]
 locomotion_style = "cruise"
 speed = 3.0
+speed_variance = 0.18
+dash_speed_multiplier = 2.4
+dash_secs = 1.5
+dash_cooldown_secs = 7.0
 preferred_zones = ["upper", "middle"]
 activity_cycle = "diurnal"
 # Lively and curious: rides the aerator stream for fun.
@@ -178,6 +188,10 @@ mask = ['  ss  ', '      ', '  ss  ']
 [species.movement]
 locomotion_style = "glide"
 speed = 1.5
+speed_variance = 0.10
+dash_speed_multiplier = 1.8
+dash_secs = 1.2
+dash_cooldown_secs = 12.0
 preferred_zones = ["middle"]
 activity_cycle = "diurnal"
 # Retreats to caves and driftwood when the water turns bad.
@@ -247,6 +261,10 @@ mask = ['  sss  ', '   s bb']
 [species.movement]
 locomotion_style = "cruise"
 speed = 2.2
+speed_variance = 0.15
+dash_speed_multiplier = 2.6
+dash_secs = 1.0
+dash_cooldown_secs = 9.0
 preferred_zones = ["bottom", "lower"]
 # Busiest at dawn and dusk; rests more through the day.
 activity_cycle = "crepuscular"

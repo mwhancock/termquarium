@@ -6,8 +6,8 @@
 
 use super::schema::{
     AnchorPoint, Bounds, BreedingDef, DecorationDef, DietFood, DietProfile, FishSpeciesDef,
-    MovementDef, ParentalCare, PlantArt, PlantSpeciesDef, PredationDef, PredationStyle,
-    ReproductionMode, SocialDef, SpeciesClass, Sprite,
+    MAX_DASH_SPEED_MULTIPLIER, MovementDef, ParentalCare, PlantArt, PlantSpeciesDef, PredationDef,
+    PredationStyle, ReproductionMode, SocialDef, SpeciesClass, Sprite,
 };
 
 /// Content that can check itself after deserializing.
@@ -313,6 +313,15 @@ impl Validate for FishSpeciesDef {
 impl Checker {
     fn movement(&mut self, m: &MovementDef) {
         self.non_negative("movement.speed", m.speed);
+        self.fraction("movement.speed_variance", m.speed_variance);
+        if !(1.0..=MAX_DASH_SPEED_MULTIPLIER).contains(&m.dash_speed_multiplier) {
+            self.fail(format!(
+                "`movement.dash_speed_multiplier` must be between 1 and {MAX_DASH_SPEED_MULTIPLIER} (got {})",
+                m.dash_speed_multiplier
+            ));
+        }
+        self.non_negative("movement.dash_secs", m.dash_secs);
+        self.non_negative("movement.dash_cooldown_secs", m.dash_cooldown_secs);
         self.fraction("movement.shyness", m.shyness);
         self.fraction("movement.bubble_play_chance", m.bubble_play_chance);
         self.percent(

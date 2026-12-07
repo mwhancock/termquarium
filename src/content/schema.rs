@@ -359,6 +359,17 @@ pub struct MovementDef {
     pub locomotion_style: LocomotionStyle,
     /// Cruising speed in cells per second.
     pub speed: f32,
+    /// `0.0`–`1.0`: how much individuals of the species differ in swim speed
+    /// and agility (each fish is up to this share faster or slower than the
+    /// species norm). `0` makes every fish identical.
+    pub speed_variance: f32,
+    /// Multiplier on its speed while dashing after a fright or when fleeing.
+    /// `1` never dashes.
+    pub dash_speed_multiplier: f32,
+    /// How long a dash lasts, in seconds.
+    pub dash_secs: f32,
+    /// Seconds after a dash ends before it can dash again.
+    pub dash_cooldown_secs: f32,
     /// Where in the tank it likes to be. Empty means anywhere.
     pub preferred_zones: Vec<SwimZone>,
     /// When it is awake. Inactive hours are spent resting.
@@ -400,6 +411,18 @@ fn default_speed() -> f32 {
     2.0
 }
 
+/// Default [`MovementDef::speed_variance`].
+pub const DEFAULT_SPEED_VARIANCE: f32 = 0.12;
+/// Default [`MovementDef::dash_speed_multiplier`].
+pub const DEFAULT_DASH_SPEED_MULTIPLIER: f32 = 2.2;
+/// Largest accepted [`MovementDef::dash_speed_multiplier`], which keeps a
+/// dash from skipping across the tank in a single step.
+pub const MAX_DASH_SPEED_MULTIPLIER: f32 = 4.0;
+/// Default [`MovementDef::dash_secs`].
+pub const DEFAULT_DASH_SECS: f32 = 1.6;
+/// Default [`MovementDef::dash_cooldown_secs`].
+pub const DEFAULT_DASH_COOLDOWN_SECS: f32 = 8.0;
+
 /// About 50 minutes at 10 ticks per second.
 pub const DEFAULT_AIR_GULP_INTERVAL_TICKS: u32 = 30_000;
 
@@ -408,6 +431,10 @@ impl Default for MovementDef {
         Self {
             locomotion_style: LocomotionStyle::default(),
             speed: default_speed(),
+            speed_variance: DEFAULT_SPEED_VARIANCE,
+            dash_speed_multiplier: DEFAULT_DASH_SPEED_MULTIPLIER,
+            dash_secs: DEFAULT_DASH_SECS,
+            dash_cooldown_secs: DEFAULT_DASH_COOLDOWN_SECS,
             preferred_zones: Vec::new(),
             activity_cycle: ActivityCycle::default(),
             bottom_sifter: false,

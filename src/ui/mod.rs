@@ -1381,6 +1381,7 @@ fn status_color(status: Status) -> Color {
         Status::Hunting | Status::AmbushHunting => Color::LightRed,
         Status::Berried => BERRY,
         Status::Hiding => WEED,
+        Status::Dashing => Color::Rgb(255, 210, 80),
         Status::Sick => Color::LightGreen,
         Status::Dead => Color::Gray,
     }

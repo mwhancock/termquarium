@@ -34,6 +34,8 @@ pub enum Status {
     GlassSurfing,
     /// Sheltering in plants or a decoration.
     Hiding,
+    /// A sudden burst of speed after a fright, or to flee a hunter.
+    Dashing,
     /// A brief, harmless chase with a schoolmate.
     Sparring,
     /// Sluggish and faded from stress.
@@ -75,6 +77,7 @@ impl Status {
             Self::AirGulp => "Air Gulp",
             Self::GlassSurfing => "Glass Surfing",
             Self::Hiding => "Hiding",
+            Self::Dashing => "Dashing",
             Self::Sparring => "Sparring",
             Self::Lethargic => "Lethargic",
             Self::Courting => "Courting",
@@ -116,6 +119,9 @@ impl Status {
             }
             Self::Hiding => {
                 "Taking cover after a fright, from stress, or wary of big fish. Constant hiding means something is wrong."
+            }
+            Self::Dashing => {
+                "Bolting in a burst of speed: spooked by a sudden fright or fleeing a hunter. Fish dash briefly, then need a breather."
             }
             Self::Sparring => "A brief, harmless chase between schoolmates. Lively, healthy fish.",
             Self::Lethargic => {
@@ -338,6 +344,9 @@ impl World {
         }
         if fish.is_sick() {
             return Status::Sick;
+        }
+        if fish.is_dashing() {
+            return Status::Dashing;
         }
         let def = self.registry.species.get(&fish.species_id);
         let sifts = def.is_some_and(|d| d.movement.bottom_sifter);

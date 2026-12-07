@@ -521,7 +521,14 @@ impl World {
                 let len = dx.hypot(dy).max(0.001);
                 (x + dx / len * FLEE_DISTANCE, y + dy / len * FLEE_DISTANCE)
             });
+            let def = self.registry.species.get(&self.fish[i].species_id);
             let fish = &mut self.fish[i];
+            // Fry bolt the moment a hunter closes in, not while they stay hidden.
+            if fish.activity != Activity::Sheltering
+                && let Some(def) = def
+            {
+                fish.spook(def);
+            }
             fish.forage_target = None;
             fish.activity = Activity::Sheltering;
             fish.activity_target = Some(target);

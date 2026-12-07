@@ -458,6 +458,12 @@ pub struct Fish {
     /// Sim seconds before it will play in the bubbles again.
     #[serde(default)]
     pub play_cooldown: f32,
+    /// Sim seconds left in a flight dash (a burst of speed after a fright).
+    #[serde(default)]
+    pub dash_left: f32,
+    /// Sim seconds until it can dash again; counts down once the dash ends.
+    #[serde(default)]
+    pub dash_cooldown: f32,
     wander_target: (f32, f32),
     wander_timer: f32,
     /// Which way a tight schooler is patrolling the tank.
@@ -483,6 +489,16 @@ const STAY_ON_GLASS_CHANCE: f64 = 0.8;
 
 /// Maximum sub-step duration (seconds) so high `simulation_speed` stays numerically stable.
 const MAX_SUBSTEP_DT: f32 = 0.25;
+
+/// A value in `-1.0..=1.0` derived from `seed` and a per-trait `salt`
+/// (splitmix64), so each trait of an individual is stable and independent.
+fn seeded_unit(seed: u64, salt: u64) -> f32 {
+    let mut z = seed.wrapping_add(salt.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+}
 
 impl Fish {
     /// Spawn a fish of `species` inside a tank of `(width, water_rows)`.
@@ -553,6 +569,8 @@ impl Fish {
             territory: None,
             contact: Contact::Free,
             play_cooldown: 0.0,
+            dash_left: 0.0,
+            dash_cooldown: 0.0,
             wander_target: (x, y),
             wander_timer: 0.0,
             patrol_right: rng.random_bool(0.5),
@@ -758,6 +776,46 @@ impl Fish {
         self.hunt_cooldown = (self.hunt_cooldown - dt).max(0.0);
         self.behavior_cooldown = (self.behavior_cooldown - dt).max(0.0);
         self.play_cooldown = (self.play_cooldown - dt).max(0.0);
+        if self.dash_left > 0.0 {
+            self.dash_left = (self.dash_left - dt).max(0.0);
+        } else {
+            self.dash_cooldown = (self.dash_cooldown - dt).max(0.0);
+        }
+    }
+
+    /// This fish's own pace relative to its species, from `1 - variance` to
+    /// `1 + variance`. Fixed for life: it comes from the fish's seed.
+    pub fn speed_factor(&self, species: &FishSpeciesDef) -> f32 {
+        1.0 + seeded_unit(self.seed, 0x5eed_0001) * species.movement.speed_variance
+    }
+
+    /// How sharply this fish turns relative to its species, `1.0` on average.
+    pub fn agility(&self, species: &FishSpeciesDef) -> f32 {
+        1.0 + seeded_unit(self.seed, 0xa611_0002) * species.movement.speed_variance
+    }
+
+    /// Whether it is mid-dash.
+    pub fn is_dashing(&self) -> bool {
+        self.is_alive() && self.dash_left > 0.0
+    }
+
+    /// Startle the fish into a dash, unless it is already dashing, still
+    /// catching its breath, or its species never dashes. Returns whether a
+    /// dash began.
+    pub(crate) fn spook(&mut self, species: &FishSpeciesDef) -> bool {
+        let m = &species.movement;
+        if !self.is_alive()
+            || self.dash_left > 0.0
+            || self.dash_cooldown > 0.0
+            || m.dash_secs <= 0.0
+            || m.dash_speed_multiplier <= 1.0
+        {
+            return false;
+        }
+        // Nimbler fish hold the burst a little longer.
+        self.dash_left = m.dash_secs * self.agility(species).clamp(0.5, 1.5);
+        self.dash_cooldown = m.dash_cooldown_secs;
+        true
     }
 
     /// How much a stressed fish slows down, `1.0` when it isn't.
@@ -931,6 +989,9 @@ impl Fish {
             cruise *= SICK_SPEED_SCALE;
         }
         cruise *= self.lethargy_scale();
+        if self.dash_left > 0.0 {
+            cruise *= species.movement.dash_speed_multiplier.max(1.0);
+        }
 
         // Slow down on final approach so a forager doesn't overshoot its
         // food. A hunter strikes, and a frantic or chasing fish dashes, at
@@ -1084,8 +1145,9 @@ impl Fish {
 
         // 5. Horizontal & vertical velocity damping so turns are smooth, never snapping.
         let (turn_rate_x, turn_rate_y) = gait.turn_rates;
-        let alpha_x = 1.0 - (-turn_rate_x * dt).exp();
-        let alpha_y = 1.0 - (-turn_rate_y * dt).exp();
+        let agility = self.agility(species);
+        let alpha_x = 1.0 - (-turn_rate_x * agility * dt).exp();
+        let alpha_y = 1.0 - (-turn_rate_y * agility * dt).exp();
 
         self.vx += (desired_vx - self.vx) * alpha_x;
         self.vy += (desired_vy - self.vy) * alpha_y;
@@ -1269,7 +1331,8 @@ impl Fish {
     }
 
     fn effective_cruise_speed(&mut self, species: &FishSpeciesDef, dt: f32) -> f32 {
-        let base = species.movement.speed * self.life_stage.speed_scale();
+        let base =
+            species.movement.speed * self.life_stage.speed_scale() * self.speed_factor(species);
         match species.movement.locomotion_style {
             LocomotionStyle::DartAndHover => {
                 // A burst, a coast, then a brief near-stationary hover.
@@ -1973,5 +2036,86 @@ mod tests {
             "floor clinger only spent {on_floor} ticks flush on the floor (y={}, max_y={max_y})",
             fish.y
         );
+    }
+}
+
+#[cfg(test)]
+mod dash_tests {
+    use super::*;
+    use crate::content::ContentRegistry;
+    use rand::SeedableRng;
+
+    fn species() -> FishSpeciesDef {
+        let reg = ContentRegistry::builtin();
+        reg.species.get("neon_tetra").unwrap().clone()
+    }
+
+    #[test]
+    fn individuals_differ_within_variance() {
+        let def = species();
+        let mut rng = SmallRng::seed_from_u64(1);
+        let v = def.movement.speed_variance;
+        let factors: Vec<f32> = (0..40)
+            .map(|id| {
+                let f = Fish::spawn(
+                    id,
+                    &def,
+                    LifeStage::Adult,
+                    ColorVariant::default(),
+                    60,
+                    20,
+                    10,
+                    &mut rng,
+                );
+                f.speed_factor(&def)
+            })
+            .collect();
+        assert!(factors.iter().all(|f| (1.0 - v..=1.0 + v).contains(f)));
+        let (min, max) = factors
+            .iter()
+            .fold((f32::MAX, f32::MIN), |a, &f| (a.0.min(f), a.1.max(f)));
+        assert!(max - min > v, "fish should differ: {min}..{max}");
+    }
+
+    #[test]
+    fn spook_dashes_then_cools_down() {
+        let def = species();
+        let mut rng = SmallRng::seed_from_u64(2);
+        let mut f = Fish::spawn(
+            1,
+            &def,
+            LifeStage::Adult,
+            ColorVariant::default(),
+            60,
+            20,
+            10,
+            &mut rng,
+        );
+        assert!(f.spook(&def));
+        assert!(f.is_dashing());
+        assert!(!f.spook(&def), "no re-trigger mid-dash");
+        f.count_down(10.0);
+        assert!(!f.is_dashing());
+        assert!(!f.spook(&def), "cooling down");
+        f.count_down(100.0);
+        assert!(f.spook(&def));
+    }
+
+    #[test]
+    fn no_dash_when_multiplier_is_one() {
+        let mut def = species();
+        def.movement.dash_speed_multiplier = 1.0;
+        let mut rng = SmallRng::seed_from_u64(3);
+        let mut f = Fish::spawn(
+            1,
+            &def,
+            LifeStage::Adult,
+            ColorVariant::default(),
+            60,
+            20,
+            10,
+            &mut rng,
+        );
+        assert!(!f.spook(&def));
     }
 }

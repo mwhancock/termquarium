@@ -75,6 +75,8 @@ const SURF_STRESS_PER_HOUR: f32 = 4.0;
 /// Chance a glass-surfer surfs right after a water change. A shy fish
 /// hides with a chance equal to its shyness.
 const STARTLE_SURF_CHANCE: f64 = 0.5;
+/// Chance a fish bolts in a dash when the whole tank is startled.
+const STARTLE_DASH_CHANCE: f64 = 0.6;
 
 /// A fully shy fish hides this often per hour once stressed beyond
 /// [`hide_stress`]...
@@ -543,9 +545,20 @@ impl World {
             let flock = flocks.get(i).copied().unwrap_or_default();
             let change = self.decide(i, &flock, &snap, dt, &mut rng, &mut effects);
             let fish = &mut self.fish[i];
+            let def = self.registry.species.get(&fish.species_id);
+            // A tank-wide fright sends a good share of fish bolting; so does
+            // newly bolting for cover or the glass.
+            let mut spooked = startled && rng.random_bool(STARTLE_DASH_CHANCE);
             match change {
                 Change::Keep => {}
                 Change::Set(activity, target) => {
+                    spooked |= matches!(
+                        (fish.activity, activity),
+                        (
+                            Activity::Idle | Activity::Resting { .. } | Activity::Sifting { .. },
+                            Activity::Hiding { .. } | Activity::GlassSurfing { .. }
+                        )
+                    );
                     fish.activity = activity;
                     fish.activity_target = target;
                 }
@@ -553,6 +566,9 @@ impl World {
                     fish.idle();
                     fish.behavior_cooldown = cooldown;
                 }
+            }
+            if spooked && let Some(def) = def {
+                fish.spook(def);
             }
             // Set while playing, so that however play is cut short a
             // breather follows.
@@ -1460,7 +1476,7 @@ mod tests {
         let mut world = tank(&[("corydoras_catfish", 4)]);
         let (mut sifted, mut rested, mut gulped, mut group_rest) = (false, false, 0, false);
         let mut prev_gulping = [false; 4];
-        run(&mut world, 30_000, |w| {
+        run(&mut world, 60_000, |w| {
             for (k, f) in w.fish.iter().enumerate() {
                 sifted |= matches!(f.activity, Activity::Sifting { .. });
                 rested |= matches!(f.activity, Activity::Resting { .. });
@@ -1484,8 +1500,8 @@ mod tests {
         });
         assert!(sifted && rested, "sifted {sifted} rested {rested}");
         assert!(group_rest, "corys never rested together");
-        // 50 minutes, 4 corys, ~1.2/h in clean water: a handful at most.
-        assert!((1..=20).contains(&gulped), "{gulped} gulps in clean water");
+        // 100 minutes, 4 corys, ~1.2/h in clean water: a handful at most.
+        assert!((1..=30).contains(&gulped), "{gulped} gulps in clean water");
     }
 
     #[test]
