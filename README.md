@@ -132,6 +132,18 @@ Missing keys in `config.toml` use their defaults.
 | `radio_enabled`, `last_radio_station_id` | `false`, unset | Resume the radio at launch |
 | `tuner_docked`                 | `false` | Compact tuner in the bottom panel        |
 
+## Installing
+
+Prebuilt Linux (`x86_64`, `.tar.gz`) and Windows (`x86_64`, `.zip`) archives,
+with SHA-256 checksums, are attached to each version on the
+[GitHub Releases page](https://github.com/mwhancock/termquarium/releases).
+The Windows archive includes `run-termquarium.bat` for double-click launching.
+Or install from source with a Rust toolchain:
+
+```sh
+cargo install termquarium
+```
+
 ## Running and testing
 
 You need a recent stable Rust toolchain — the crate uses **edition 2024**, so
