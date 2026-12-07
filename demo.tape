@@ -40,8 +40,8 @@ Hide
 Type "./target/release/termquarium --no-audio"
 Enter
 Sleep 2s
-type " "
-sleep 1s
+Enter
+Sleep 1s
 Show
 
 # Let the tank run and show swimming, plants, and bubbles
