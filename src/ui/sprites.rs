@@ -178,7 +178,11 @@ impl CompiledSprite {
 /// A creature on the glass sits flush against that wall (the tank border is
 /// drawn outside the water area, so column `0` and `width - 1` are the cells
 /// touching the glass), and a creature on the floor sits flush on top of the
-/// substrate (row `water_rows - 1`).
+/// substrate: its bottom row is the row just above the gravel under its
+/// widest column. `ground` is the sculpted substrate profile (extra gravel
+/// rows per column, empty for a flat floor); no sprite is ever drawn down
+/// into it.
+#[allow(clippy::too_many_arguments)]
 pub fn sprite_origin(
     x: f32,
     y: f32,
@@ -187,20 +191,33 @@ pub fn sprite_origin(
     anchor: Point,
     width: u16,
     water_rows: u16,
+    ground: &[u16],
 ) -> (i32, i32) {
     let (w, h) = (i32::from(size.0), i32::from(size.1));
     let max_origin_x = (i32::from(width) - w).max(0);
-    let max_origin_y = (i32::from(water_rows) - h).max(0);
     let origin_x = match contact.wall() {
         Some((WallSide::Left, _)) => 0,
         Some((WallSide::Right, _)) => max_origin_x,
         None => (x.round() as i32 - i32::from(anchor.x)).clamp(0, max_origin_x),
     };
+    let lift = tallest_ground(ground, origin_x, w);
+    let max_origin_y = (i32::from(water_rows) - lift - h).max(0);
     let origin_y = match contact {
         Contact::Floor => max_origin_y,
         _ => (y.round() as i32 - i32::from(anchor.y)).clamp(0, max_origin_y),
     };
     (origin_x, origin_y)
+}
+
+/// The tallest gravel (in rows above the flat floor) under the `w` columns
+/// starting at `left`. Columns outside `ground` count as flat.
+fn tallest_ground(ground: &[u16], left: i32, w: i32) -> i32 {
+    (left..left + w.max(1))
+        .filter_map(|c| usize::try_from(c).ok())
+        .filter_map(|c| ground.get(c))
+        .map(|&h| i32::from(h))
+        .max()
+        .unwrap_or(0)
 }
 
 /// Collection of compiled species, plant, and decoration sprites loaded from a [`ContentRegistry`].
@@ -267,6 +284,7 @@ impl SpriteAtlas {
         area: Rect,
         width: u16,
         water_rows: u16,
+        ground: &[u16],
         buf: &mut Buffer,
     ) {
         if width == 0 || water_rows == 0 {
@@ -284,6 +302,7 @@ impl SpriteAtlas {
             frame.anchor,
             width,
             water_rows,
+            ground,
         );
         let max_x = i32::from(width);
         let max_y = i32::from(water_rows);
@@ -329,6 +348,7 @@ impl SpriteAtlas {
         area: Rect,
         width: u16,
         water_rows: u16,
+        ground: &[u16],
         buf: &mut Buffer,
     ) {
         if width == 0 || water_rows == 0 || !inv.is_alive() {
@@ -343,7 +363,8 @@ impl SpriteAtlas {
 
         if inv.life_stage == LifeStage::Fry {
             let x = inv.x.round() as i32;
-            let y = inv.y.round() as i32;
+            // Never buried in a mound: rest on the gravel under this column.
+            let y = (inv.y.round() as i32).min(max_y - 1 - tallest_ground(ground, x, 1));
             if (0..max_x).contains(&x)
                 && (0..max_y).contains(&y)
                 && let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16))
@@ -369,6 +390,7 @@ impl SpriteAtlas {
             frame.anchor,
             width,
             water_rows,
+            ground,
         );
         for (dy, row) in frame.rows.iter().enumerate() {
             let cy = origin_y + dy as i32;
@@ -397,7 +419,7 @@ impl SpriteAtlas {
                 Facing::Left => 1,
             };
             let bx = inv.x.round() as i32 + dir;
-            let by = inv.y.round() as i32;
+            let by = (inv.y.round() as i32).min(max_y - 1 - tallest_ground(ground, bx, 1));
             if (0..max_x).contains(&bx)
                 && (0..max_y).contains(&by)
                 && let Some(cell) = buf.cell_mut((area.x + bx as u16, area.y + by as u16))
@@ -987,7 +1009,7 @@ mod tests {
             fish.y = y;
             let area = Rect::new(0, 0, 10, 5);
             let mut buf = Buffer::empty(area);
-            atlas.draw_fish(&fish, 0, area, 10, 4, &mut buf);
+            atlas.draw_fish(&fish, 0, area, 10, 4, &[], &mut buf);
         }
     }
 
@@ -1096,39 +1118,90 @@ mod tests {
         let size = (4, 4);
         // Left glass: column 0, whatever the anchor position says.
         let left = wall(WallSide::Left, Heading::Up);
-        assert_eq!(sprite_origin(2.6, 8.0, left, size, anchor, 30, 12), (0, 7));
+        assert_eq!(
+            sprite_origin(2.6, 8.0, left, size, anchor, 30, 12, &[]),
+            (0, 7)
+        );
         // Right glass: the last column touches the right-hand pane.
         let right = wall(WallSide::Right, Heading::Down);
         assert_eq!(
-            sprite_origin(29.0, 8.0, right, size, anchor, 30, 12),
+            sprite_origin(29.0, 8.0, right, size, anchor, 30, 12, &[]),
             (26, 7)
         );
         // Multi-line art never pokes out of the top or bottom.
-        assert_eq!(sprite_origin(0.0, 0.0, left, size, anchor, 30, 12), (0, 0));
-        assert_eq!(sprite_origin(0.0, 11.0, left, size, anchor, 30, 12), (0, 8));
         assert_eq!(
-            sprite_origin(0.0, -9.0, right, size, anchor, 30, 12),
+            sprite_origin(0.0, 0.0, left, size, anchor, 30, 12, &[]),
+            (0, 0)
+        );
+        assert_eq!(
+            sprite_origin(0.0, 11.0, left, size, anchor, 30, 12, &[]),
+            (0, 8)
+        );
+        assert_eq!(
+            sprite_origin(0.0, -9.0, right, size, anchor, 30, 12, &[]),
             (26, 0)
         );
         // Free swimmers are clamped too.
         assert_eq!(
-            sprite_origin(40.0, 50.0, Contact::Free, size, anchor, 30, 12),
+            sprite_origin(40.0, 50.0, Contact::Free, size, anchor, 30, 12, &[]),
             (26, 8)
         );
         // A sprite bigger than the tank is pinned to the top-left.
         assert_eq!(
-            sprite_origin(5.0, 5.0, right, (40, 20), anchor, 30, 12),
+            sprite_origin(5.0, 5.0, right, (40, 20), anchor, 30, 12, &[]),
             (0, 0)
         );
         // Floor contact pins the bottom row flush against the substrate even if
         // the anchor is mid-sprite or `y` is slightly above `max_y`.
         assert_eq!(
-            sprite_origin(10.0, 9.6, Contact::Floor, size, anchor, 30, 12),
+            sprite_origin(10.0, 9.6, Contact::Floor, size, anchor, 30, 12, &[]),
             (10, 8)
+        );
+        // Sculpted gravel raises the floor: the bottom row rests on the tallest
+        // column under the sprite, and nothing sinks into it.
+        let mound = [0, 0, 3, 1, 0];
+        assert_eq!(
+            sprite_origin(
+                1.0,
+                11.0,
+                Contact::Floor,
+                (4, 1),
+                Point { x: 0, y: 0 },
+                30,
+                12,
+                &mound
+            ),
+            (1, 8)
+        );
+        assert_eq!(
+            sprite_origin(
+                1.0,
+                11.0,
+                Contact::Free,
+                (4, 1),
+                Point { x: 0, y: 0 },
+                30,
+                12,
+                &mound
+            ),
+            (1, 8)
+        );
+        assert_eq!(
+            sprite_origin(
+                10.0,
+                11.0,
+                Contact::Floor,
+                (4, 1),
+                Point { x: 0, y: 0 },
+                30,
+                12,
+                &mound
+            ),
+            (10, 11)
         );
         // Free swimmers (e.g. hopping shrimp or structure climbers) keep `y`.
         assert_eq!(
-            sprite_origin(10.0, 6.0, Contact::Free, size, anchor, 30, 12),
+            sprite_origin(10.0, 6.0, Contact::Free, size, anchor, 30, 12, &[]),
             (10, 5)
         );
     }
@@ -1161,7 +1234,7 @@ mod tests {
         cory.anim_offset = 0;
 
         let mut buf = Buffer::empty(area);
-        atlas.draw_fish(&cory, 0, area, width, water_rows, &mut buf);
+        atlas.draw_fish(&cory, 0, area, width, water_rows, &[], &mut buf);
         let rows = buffer_rows(&buf);
         assert!(
             !rows[(water_rows - 1) as usize].trim().is_empty(),
@@ -1186,7 +1259,7 @@ mod tests {
         snail.anim_offset = 0;
 
         let mut buf = Buffer::empty(area);
-        atlas.draw_invertebrate(&snail, 0, area, width, water_rows, &mut buf);
+        atlas.draw_invertebrate(&snail, 0, area, width, water_rows, &[], &mut buf);
         let rows = buffer_rows(&buf);
         assert!(
             !rows[(water_rows - 1) as usize].trim().is_empty(),
@@ -1212,7 +1285,7 @@ mod tests {
         shrimp.anim_offset = 0;
 
         let mut buf = Buffer::empty(area);
-        atlas.draw_invertebrate(&shrimp, 0, area, width, water_rows, &mut buf);
+        atlas.draw_invertebrate(&shrimp, 0, area, width, water_rows, &[], &mut buf);
         let rows = buffer_rows(&buf);
         assert!(
             !rows[(water_rows - 1) as usize].trim().is_empty(),
@@ -1272,7 +1345,7 @@ mod tests {
             snail.y = y;
             let area = Rect::new(0, 0, width, rows);
             let mut buf = Buffer::empty(area);
-            atlas.draw_invertebrate(&snail, 0, area, width, rows, &mut buf);
+            atlas.draw_invertebrate(&snail, 0, area, width, rows, &[], &mut buf);
             let drawn = buffer_rows(&buf);
             let left = if surface == Surface::GlassLeft { 0 } else { 8 };
             for (i, line) in art.iter().enumerate() {

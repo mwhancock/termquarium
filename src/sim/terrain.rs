@@ -226,7 +226,20 @@ impl World {
         let inv_limits: Vec<f32> = self
             .invertebrates
             .iter()
-            .map(|i| f32::from(water - 1) - f32::from(self.max_terrain_between(i.x, i.x)))
+            .map(|i| {
+                // The gravel under the whole sprite, as the renderer sees it.
+                let (left, right) = self
+                    .registry
+                    .species
+                    .get(&i.species_id)
+                    .map_or((0, 0), |d| {
+                        let w = d.sprite.width().max(1) as u16;
+                        let ax = d.sprite.anchor.x.min(w - 1);
+                        (ax, w - 1 - ax)
+                    });
+                let lift = self.max_terrain_between(i.x - f32::from(left), i.x + f32::from(right));
+                f32::from(water - 1) - f32::from(lift)
+            })
             .collect();
         for (inv, limit) in self.invertebrates.iter_mut().zip(inv_limits) {
             if inv.y > limit {

@@ -1077,7 +1077,7 @@ impl Fish {
                 self.activity,
                 Activity::Resting { .. } | Activity::Sifting { .. }
             );
-        let on_floor = target.1 >= max_y - 0.5 && self.y >= max_y - 0.5;
+        let on_floor = target.1 >= max_y - 0.5 && self.y >= max_y - 1.0;
         let bob_amp = if settled_on_surface || on_floor {
             0.0
         } else {
@@ -1161,6 +1161,20 @@ impl Fish {
         // Integrate position.
         self.x += self.vx * dt;
         self.y += self.vy * dt;
+
+        // A bottom-dweller heading for the floor settles the last row onto it
+        // rather than hovering above the gravel while its velocity decays.
+        if self.forage_target.is_none()
+            && target.1 >= max_y - 0.5
+            && (floor_activity || species.movement.is_bottom_dweller())
+            && self.y < max_y
+            && self.y > max_y - 1.0
+        {
+            self.y += (max_y - self.y) * 0.5;
+            if max_y - self.y < 0.05 {
+                self.y = max_y;
+            }
+        }
 
         // Hard clamp to tank bounds and damp velocity into the wall if touched.
         if self.x < min_x {
@@ -1396,13 +1410,10 @@ impl Fish {
                 };
                 tx = if left { min_x } else { max_x };
             }
-            // Floor crawlers and hoppers settle right onto the substrate.
-            Some(SwimZone::Bottom)
-                if matches!(
-                    species.movement.locomotion_style,
-                    LocomotionStyle::WallAndSurfaceCling | LocomotionStyle::BottomHop
-                ) =>
-            {
+            // Anything that works the bottom (crawlers, hoppers and cruising
+            // sifters alike) goes right down onto the substrate, not a row or
+            // two above it.
+            Some(SwimZone::Bottom) => {
                 ty = max_y;
             }
             // Pick over a rock, a piece of wood or a slate.
@@ -2117,5 +2128,48 @@ mod dash_tests {
             &mut rng,
         );
         assert!(!f.spook(&def));
+    }
+
+    #[test]
+    fn cruising_bottom_dweller_does_not_hover_a_row_above_the_floor() {
+        let reg = ContentRegistry::builtin();
+        let cfg = SimulationConfig::default();
+        let cory = reg.species.get("corydoras_catfish").unwrap();
+        let ctx = StepContext::new(10, 60, 20, 100.0, &cfg);
+        let (_, _, _, max_y) = valid_bounds(60, 20, Some(cory), LifeStage::Adult);
+        let mut rng = SmallRng::seed_from_u64(23);
+        let mut fish = Fish::spawn(
+            1,
+            cory,
+            LifeStage::Adult,
+            ColorVariant::Standard,
+            60,
+            20,
+            10,
+            &mut rng,
+        );
+        fish.x = 30.0;
+        fish.y = max_y - 4.0;
+        fish.activity = Activity::Idle;
+        fish.set_wander_target(40.0, max_y, 20.0);
+
+        let mut near_floor = 0;
+        for tick in 0..300 {
+            fish.step(&ctx, cory, &mut rng);
+            // Once heading for the floor, it is either still descending or
+            // flush on it: never parked a row above.
+            if fish.wander_target().1 >= max_y - 0.5 && fish.y > max_y - 1.0 {
+                near_floor += 1;
+                assert!(
+                    fish.y.round() == max_y,
+                    "tick {tick}: cruiser hovers at y={} (max_y={max_y})",
+                    fish.y
+                );
+            }
+        }
+        assert!(
+            near_floor > 20,
+            "never settled onto the floor ({near_floor})"
+        );
     }
 }

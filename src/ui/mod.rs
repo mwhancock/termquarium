@@ -434,6 +434,7 @@ impl Widget for Tank<'_> {
         // Background hardscape (river rocks, slate, driftwood, caves, castle).
         let visible_water = water_rows.min(height);
         let atlas = SpriteAtlas::from_registry(&world.registry);
+        let ground = world.terrain_profile();
         for placed in world.visible_decorations() {
             if let Some(def) = world.registry.decor.get(&placed.decor_id)
                 && def.placement.layer == Layer::Background
@@ -506,7 +507,7 @@ impl Widget for Tank<'_> {
             .filter(|f| !f.is_alive())
             .chain(world.fish.iter().filter(|f| f.is_alive()))
         {
-            atlas.draw_fish(fish, world.tick, area, width, visible_water, buf);
+            atlas.draw_fish(fish, world.tick, area, width, visible_water, &ground, buf);
         }
 
         // Foreground decorations (treasure chest, air stone) sit in front of fish.
@@ -531,7 +532,7 @@ impl Widget for Tank<'_> {
 
         // Cleaners sit on the glass and gravel, in front of the fish.
         for inv in &world.invertebrates {
-            atlas.draw_invertebrate(inv, world.tick, area, width, visible_water, buf);
+            atlas.draw_invertebrate(inv, world.tick, area, width, visible_water, &ground, buf);
         }
         // Snail egg clutches cling to the glass near the waterline.
         for clutch in &world.egg_clutches {
@@ -1440,6 +1441,7 @@ fn sprite_box(
         anchor,
         width,
         water_rows,
+        &world.terrain_profile(),
     );
     (left, top, left + i32::from(w) - 1, top + i32::from(h) - 1)
 }
@@ -2818,5 +2820,214 @@ mod tests {
         world.algae.iter_mut().for_each(|a| a.growth = 1.0);
         let heavy = render_ui(100, 30, &world, &UiState::default());
         assert_ne!(screen_text(&heavy), screen_text(&clean));
+    }
+
+    /// How many blank water rows sit between the lowest glyph in `only` (a
+    /// buffer holding just one creature) and the gravel under that glyph.
+    /// `0` is flush; negative means the sprite sinks into the gravel.
+    fn grounding_gap(world: &World, only: &Buffer) -> Option<i32> {
+        let water = i32::from(world.water_rows());
+        let mut gap: Option<i32> = None;
+        for y in 0..world.water_rows() {
+            for x in 0..world.width {
+                if only[(x, y)].symbol() != " " {
+                    let ground_top = water - i32::from(world.terrain_height(x));
+                    let g = ground_top - 1 - i32::from(y);
+                    gap = Some(gap.map_or(g, |m| m.min(g)));
+                }
+            }
+        }
+        gap
+    }
+
+    fn lone_fish_buffer(
+        world: &World,
+        atlas: &SpriteAtlas,
+        fish: &crate::sim::entities::Fish,
+    ) -> Buffer {
+        let area = Rect::new(0, 0, world.width, world.height);
+        let mut buf = Buffer::empty(area);
+        let ground = world.terrain_profile();
+        atlas.draw_fish(
+            fish,
+            world.tick,
+            area,
+            world.width,
+            world.water_rows(),
+            &ground,
+            &mut buf,
+        );
+        buf
+    }
+
+    fn lone_invertebrate_buffer(
+        world: &World,
+        atlas: &SpriteAtlas,
+        inv: &crate::sim::invertebrates::Invertebrate,
+    ) -> Buffer {
+        let area = Rect::new(0, 0, world.width, world.height);
+        let mut buf = Buffer::empty(area);
+        let ground = world.terrain_profile();
+        atlas.draw_invertebrate(
+            inv,
+            world.tick,
+            area,
+            world.width,
+            world.water_rows(),
+            &ground,
+            &mut buf,
+        );
+        buf
+    }
+
+    fn mounded_world(seed: u64) -> World {
+        let mut world = World::with_seed(100, 30, seed);
+        world.fish.clear();
+        world.invertebrates.clear();
+        world.plants.clear();
+        world
+    }
+
+    fn raise_mounds(world: &mut World) {
+        for x in [20u16, 21, 50, 80] {
+            for _ in 0..4 {
+                world.sculpt(x, crate::sim::terrain::Sculpt::Raise, 4);
+            }
+        }
+    }
+
+    #[test]
+    fn grounded_creatures_render_flush_on_the_gravel() {
+        use crate::sim::entities::valid_bounds;
+
+        for sculpted in [false, true] {
+            let mut world = mounded_world(21);
+            let water = world.water_rows();
+            // Bottom-dwellers on the flat floor, spread over where the mounds
+            // are about to rise: on a peak, on a slope, in the open.
+            let xs = [8.0, 19.0, 21.0, 24.0, 35.0, 50.0, 53.0, 80.0, 90.0];
+            for (i, &x) in xs.iter().enumerate() {
+                let species = if i % 2 == 0 {
+                    "cherry_shrimp"
+                } else {
+                    "nerite_snail"
+                };
+                world.spawn_invertebrate_at(species, LifeStage::Adult, x, f32::from(water - 1));
+                let id = world
+                    .spawn_fish(
+                        "corydoras_catfish",
+                        LifeStage::Adult,
+                        ColorVariant::Standard,
+                    )
+                    .unwrap();
+                let def = world
+                    .registry
+                    .species
+                    .get("corydoras_catfish")
+                    .unwrap()
+                    .clone();
+                let (_, _, _, max_y) =
+                    valid_bounds(world.width, water, Some(&def), LifeStage::Adult);
+                let fish = world.fish.iter_mut().find(|f| f.id == id).unwrap();
+                fish.x = x;
+                fish.y = max_y;
+                fish.vy = 0.0;
+            }
+            if sculpted {
+                raise_mounds(&mut world);
+                assert!(world.has_terrain());
+            }
+
+            let atlas = SpriteAtlas::from_registry(&world.registry);
+            let area = Rect::new(0, 0, world.width, world.height);
+            // The bare tank, so no other creature covers the gravel.
+            let crowd = (
+                std::mem::take(&mut world.fish),
+                std::mem::take(&mut world.invertebrates),
+            );
+            let mut tank = Buffer::empty(area);
+            Tank { world: &world }.render(area, &mut tank);
+            (world.fish, world.invertebrates) = crowd;
+
+            let check = |what: String, only: Buffer| {
+                let gap = grounding_gap(&world, &only).expect("something was drawn");
+                assert_eq!(
+                    gap, 0,
+                    "{what} (sculpted: {sculpted}) is {gap} rows off the gravel"
+                );
+                // Straight below the lowest glyph in the real render is gravel.
+                for x in 0..world.width {
+                    for y in (0..water).rev() {
+                        if only[(x, y)].symbol() == " " {
+                            continue;
+                        }
+                        if i32::from(water) - i32::from(world.terrain_height(x)) - 1 == i32::from(y)
+                        {
+                            let below = tank[(x, y + 1)].symbol().to_string();
+                            let gravel = ['.', ',', '_', '\'', 'o', ':', '\u{b0}', '0'];
+                            assert!(
+                                gravel.contains(&below.chars().next().unwrap()),
+                                "{what}: expected gravel under ({x},{y}), found {below:?}"
+                            );
+                        }
+                        break;
+                    }
+                }
+            };
+            for inv in &world.invertebrates {
+                check(
+                    format!("{} at x={}", inv.species_id, inv.x),
+                    lone_invertebrate_buffer(&world, &atlas, inv),
+                );
+            }
+            for fish in &world.fish {
+                check(
+                    format!("corydoras at x={}", fish.x),
+                    lone_fish_buffer(&world, &atlas, fish),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crawlers_never_hover_or_sink_while_the_tank_runs() {
+        let mut world = mounded_world(33);
+        raise_mounds(&mut world);
+        for _ in 0..3 {
+            world.spawn_invertebrate("cherry_shrimp", LifeStage::Adult);
+            world.spawn_invertebrate("nerite_snail", LifeStage::Adult);
+            world.spawn_invertebrate("mystery_snail", LifeStage::Adult);
+        }
+        let atlas = SpriteAtlas::from_registry(&world.registry);
+        let mut checked = 0;
+        for tick in 0..1500 {
+            world.step();
+            // Sculpting mid-run re-seats everyone on the new ground.
+            if tick == 700 {
+                world.sculpt(35, crate::sim::terrain::Sculpt::Raise, 3);
+                world.sculpt(80, crate::sim::terrain::Sculpt::Lower, 3);
+            }
+            if tick % 5 != 0 {
+                continue;
+            }
+            for inv in &world.invertebrates {
+                if inv.contact() != crate::sim::surface::Contact::Floor
+                    || inv.life_stage == LifeStage::Fry
+                {
+                    continue;
+                }
+                let gap = grounding_gap(&world, &lone_invertebrate_buffer(&world, &atlas, inv));
+                assert_eq!(
+                    gap,
+                    Some(0),
+                    "tick {tick}: {} at ({:.1}, {:.1}) is off the gravel",
+                    inv.species_id,
+                    inv.x,
+                    inv.y
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 200, "only {checked} floor samples");
     }
 }
