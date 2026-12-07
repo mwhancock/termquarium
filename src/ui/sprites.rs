@@ -177,7 +177,8 @@ impl CompiledSprite {
 ///
 /// A creature on the glass sits flush against that wall (the tank border is
 /// drawn outside the water area, so column `0` and `width - 1` are the cells
-/// touching the glass).
+/// touching the glass), and a creature on the floor sits flush on top of the
+/// substrate (row `water_rows - 1`).
 pub fn sprite_origin(
     x: f32,
     y: f32,
@@ -195,7 +196,10 @@ pub fn sprite_origin(
         Some((WallSide::Right, _)) => max_origin_x,
         None => (x.round() as i32 - i32::from(anchor.x)).clamp(0, max_origin_x),
     };
-    let origin_y = (y.round() as i32 - i32::from(anchor.y)).clamp(0, max_origin_y);
+    let origin_y = match contact {
+        Contact::Floor => max_origin_y,
+        _ => (y.round() as i32 - i32::from(anchor.y)).clamp(0, max_origin_y),
+    };
     (origin_x, origin_y)
 }
 
@@ -1114,6 +1118,105 @@ mod tests {
         assert_eq!(
             sprite_origin(5.0, 5.0, right, (40, 20), anchor, 30, 12),
             (0, 0)
+        );
+        // Floor contact pins the bottom row flush against the substrate even if
+        // the anchor is mid-sprite or `y` is slightly above `max_y`.
+        assert_eq!(
+            sprite_origin(10.0, 9.6, Contact::Floor, size, anchor, 30, 12),
+            (10, 8)
+        );
+        // Free swimmers (e.g. hopping shrimp or structure climbers) keep `y`.
+        assert_eq!(
+            sprite_origin(10.0, 6.0, Contact::Free, size, anchor, 30, 12),
+            (10, 5)
+        );
+    }
+
+    #[test]
+    fn floor_creatures_draw_flush_above_substrate() {
+        use crate::sim::entities::{ColorVariant, Fish, valid_bounds};
+
+        let reg = ContentRegistry::builtin();
+        let atlas = SpriteAtlas::from_registry(&reg);
+        let (width, water_rows) = (30u16, 12u16);
+        let area = Rect::new(0, 0, width, water_rows);
+        let mut rng = SmallRng::seed_from_u64(3);
+
+        // Floor-resting Corydoras (2 rows tall, anchor at bottom row).
+        let cory_def = reg.species.get("corydoras_catfish").unwrap();
+        let (_, _, _, max_y) = valid_bounds(width, water_rows, Some(cory_def), LifeStage::Adult);
+        let mut cory = Fish::spawn(
+            1,
+            cory_def,
+            LifeStage::Adult,
+            ColorVariant::Standard,
+            width,
+            water_rows,
+            10,
+            &mut rng,
+        );
+        cory.x = 15.0;
+        cory.y = max_y;
+        cory.anim_offset = 0;
+
+        let mut buf = Buffer::empty(area);
+        atlas.draw_fish(&cory, 0, area, width, water_rows, &mut buf);
+        let rows = buffer_rows(&buf);
+        assert!(
+            !rows[(water_rows - 1) as usize].trim().is_empty(),
+            "corydoras bottom row should touch row {}: {rows:?}",
+            water_rows - 1
+        );
+
+        // Floor-crawling Mystery Snail (3 rows tall).
+        let snail_def = reg.species.get("mystery_snail").unwrap();
+        let mut snail = Invertebrate::spawn(
+            2,
+            snail_def,
+            LifeStage::Adult,
+            width,
+            water_rows,
+            10,
+            &mut rng,
+        );
+        snail.surface = Surface::Floor;
+        snail.x = 15.0;
+        snail.y = f32::from(water_rows - 1);
+        snail.anim_offset = 0;
+
+        let mut buf = Buffer::empty(area);
+        atlas.draw_invertebrate(&snail, 0, area, width, water_rows, &mut buf);
+        let rows = buffer_rows(&buf);
+        assert!(
+            !rows[(water_rows - 1) as usize].trim().is_empty(),
+            "mystery snail bottom row should touch row {}: {rows:?}",
+            water_rows - 1
+        );
+
+        // Floor-scuttling Cherry Shrimp (1 row tall).
+        let shrimp_def = reg.species.get("cherry_shrimp").unwrap();
+        let mut shrimp = Invertebrate::spawn(
+            3,
+            shrimp_def,
+            LifeStage::Adult,
+            width,
+            water_rows,
+            10,
+            &mut rng,
+        );
+        shrimp.surface = Surface::Floor;
+        shrimp.airborne = false;
+        shrimp.x = 15.0;
+        shrimp.y = f32::from(water_rows - 1);
+        shrimp.anim_offset = 0;
+
+        let mut buf = Buffer::empty(area);
+        atlas.draw_invertebrate(&shrimp, 0, area, width, water_rows, &mut buf);
+        let rows = buffer_rows(&buf);
+        assert!(
+            !rows[(water_rows - 1) as usize].trim().is_empty(),
+            "cherry shrimp should sit on row {}: {rows:?}",
+            water_rows - 1
         );
     }
 

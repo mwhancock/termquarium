@@ -1007,12 +1007,23 @@ impl Fish {
         }
 
         // 2. Gentle sinusoidal vertical bobbing (a wriggle for undulating
-        //    swimmers).
+        //    swimmers). Resting, sifting, and floor-settled fish hold steady
+        //    against their surface instead of lifting off it.
         let gait = Gait::of(style);
         self.bob_phase = (self.bob_phase + dt * gait.bob_frequency) % TAU;
-        let bob_amp = match self.life_stage {
-            LifeStage::Fry => 0.18,
-            _ => gait.bob_amplitude,
+        let settled_on_surface = self.forage_target.is_none()
+            && matches!(
+                self.activity,
+                Activity::Resting { .. } | Activity::Sifting { .. }
+            );
+        let on_floor = target.1 >= max_y - 0.5 && self.y >= max_y - 0.5;
+        let bob_amp = if settled_on_surface || on_floor {
+            0.0
+        } else {
+            match self.life_stage {
+                LifeStage::Fry => 0.18,
+                _ => gait.bob_amplitude,
+            }
         };
         desired_vy += self.bob_phase.sin() * bob_amp;
 
@@ -1029,6 +1040,24 @@ impl Fish {
         ) && self.forage_target.is_none())
             || (species.movement.climbs_glass()
                 && (target.0 <= min_x + CONTACT_REACH || target.0 >= max_x - CONTACT_REACH));
+        // Activities and bottom-oriented targets that intentionally meet the
+        // substrate shouldn't be pushed back up by the soft floor cushion.
+        let floor_activity = self.forage_target.is_none()
+            && matches!(
+                self.activity,
+                Activity::Sifting { .. }
+                    | Activity::Resting { .. }
+                    | Activity::Grazing { .. }
+                    | Activity::GlassSurfing { .. }
+                    | Activity::AirGulp { rising: false, .. }
+            );
+        let floor_bound = floor_activity
+            || target.1 >= max_y - margin_y
+            || (species.movement.is_bottom_dweller()
+                && matches!(
+                    style,
+                    LocomotionStyle::BottomHop | LocomotionStyle::WallAndSurfaceCling
+                ));
         if span_x > 0.0 && !wall_bound {
             if self.x < min_x + margin_x {
                 let t = ((min_x + margin_x - self.x) / margin_x).clamp(0.0, 1.0);
@@ -1042,7 +1071,7 @@ impl Fish {
             if self.y < min_y + margin_y {
                 let t = ((min_y + margin_y - self.y) / margin_y).clamp(0.0, 1.0);
                 desired_vy += wall_strength * 0.7 * t * t;
-            } else if self.y > max_y - margin_y {
+            } else if self.y > max_y - margin_y && !floor_bound {
                 let t = ((self.y - (max_y - margin_y)) / margin_y).clamp(0.0, 1.0);
                 desired_vy -= wall_strength * 0.7 * t * t;
             }
@@ -1303,6 +1332,15 @@ impl Fish {
                     _ => rng.random_bool(0.5),
                 };
                 tx = if left { min_x } else { max_x };
+            }
+            // Floor crawlers and hoppers settle right onto the substrate.
+            Some(SwimZone::Bottom)
+                if matches!(
+                    species.movement.locomotion_style,
+                    LocomotionStyle::WallAndSurfaceCling | LocomotionStyle::BottomHop
+                ) =>
+            {
+                ty = max_y;
             }
             // Pick over a rock, a piece of wood or a slate.
             Some(SwimZone::HardscapeSurface) if !hardscape_spots.is_empty() => {
@@ -1807,5 +1845,133 @@ mod tests {
                 "seed {seed}: only {on_glass} of 6000 ticks on the glass"
             );
         }
+    }
+
+    #[test]
+    fn resting_fish_settles_flush_on_the_floor() {
+        let reg = ContentRegistry::builtin();
+        let cfg = SimulationConfig::default();
+        let cory = reg.species.get("corydoras_catfish").unwrap();
+        let ctx = StepContext::new(10, 60, 20, 100.0, &cfg);
+        let (_, _, _, max_y) = valid_bounds(60, 20, Some(cory), LifeStage::Adult);
+        let mut rng = SmallRng::seed_from_u64(11);
+        let mut fish = Fish::spawn(
+            1,
+            cory,
+            LifeStage::Adult,
+            ColorVariant::Standard,
+            60,
+            20,
+            10,
+            &mut rng,
+        );
+        fish.x = 30.0;
+        fish.y = max_y - 3.0;
+        fish.vx = 0.0;
+        fish.vy = 0.0;
+        fish.activity = Activity::Resting { left: 60.0 };
+        fish.activity_target = Some((30.0, max_y));
+
+        // 20 seconds at 10 Hz: plenty of time to settle and stay settled across bob cycles.
+        for tick in 0..200 {
+            fish.step(&ctx, cory, &mut rng);
+            if tick >= 100 {
+                assert!(
+                    (max_y - fish.y).abs() < 0.15 && fish.y.round() == max_y,
+                    "tick {tick}: resting fish floated at y={} (max_y={max_y})",
+                    fish.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sifting_fish_cruises_flush_along_the_floor() {
+        let reg = ContentRegistry::builtin();
+        let cfg = SimulationConfig::default();
+        let cory = reg.species.get("corydoras_catfish").unwrap();
+        let ctx = StepContext::new(10, 60, 20, 100.0, &cfg);
+        let (min_x, max_x, _, max_y) = valid_bounds(60, 20, Some(cory), LifeStage::Adult);
+        let mut rng = SmallRng::seed_from_u64(19);
+        let mut fish = Fish::spawn(
+            1,
+            cory,
+            LifeStage::Adult,
+            ColorVariant::Standard,
+            60,
+            20,
+            10,
+            &mut rng,
+        );
+        fish.x = 20.0;
+        fish.y = max_y - 2.0;
+        fish.vx = 1.0;
+        fish.vy = 0.0;
+        fish.activity = Activity::Sifting { left: 40.0 };
+
+        for tick in 0..200 {
+            let dir = if fish.x >= max_x - 2.0 {
+                -1.0
+            } else if fish.x <= min_x + 2.0 {
+                1.0
+            } else if fish.vx.abs() > 0.05 {
+                fish.vx.signum()
+            } else {
+                1.0
+            };
+            fish.activity_target = Some(((fish.x + dir * 4.0).clamp(min_x, max_x), max_y));
+            fish.step(&ctx, cory, &mut rng);
+            if tick >= 100 {
+                assert!(
+                    (max_y - fish.y).abs() < 0.25,
+                    "tick {tick}: sifting fish floated at y={} (max_y={max_y})",
+                    fish.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn floor_clinger_reaches_substrate_with_floor_contact() {
+        use crate::sim::surface::Contact;
+
+        let reg = ContentRegistry::builtin();
+        let cfg = SimulationConfig::default();
+        let mut pleco = reg.species.get("corydoras_catfish").unwrap().clone();
+        pleco.id = "test_pleco".into();
+        pleco.movement.locomotion_style = LocomotionStyle::WallAndSurfaceCling;
+        pleco.movement.preferred_zones = vec![SwimZone::Bottom];
+        let ctx = StepContext::new(10, 60, 20, 100.0, &cfg);
+        let (_, _, _, max_y) = valid_bounds(60, 20, Some(&pleco), LifeStage::Adult);
+        // Enable glass_wall too so `update_contact` detects Contact::Floor.
+        pleco.movement.preferred_zones = vec![SwimZone::Bottom, SwimZone::GlassWall];
+
+        let mut rng = SmallRng::seed_from_u64(7);
+        let mut fish = Fish::spawn(
+            1,
+            &pleco,
+            LifeStage::Adult,
+            ColorVariant::Standard,
+            60,
+            20,
+            10,
+            &mut rng,
+        );
+        fish.x = 30.0;
+        fish.y = max_y - 3.0;
+        fish.set_wander_target(35.0, max_y, 20.0);
+
+        let mut on_floor = 0;
+        for _ in 0..200 {
+            fish.step(&ctx, &pleco, &mut rng);
+            if fish.contact == Contact::Floor && (max_y - fish.y).abs() < 0.35 {
+                on_floor += 1;
+            }
+        }
+        assert!(
+            on_floor > 50,
+            "floor clinger only spent {on_floor} ticks flush on the floor (y={}, max_y={max_y})",
+            fish.y
+        );
     }
 }

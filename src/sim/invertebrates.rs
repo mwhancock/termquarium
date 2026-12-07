@@ -574,6 +574,7 @@ impl Invertebrate {
                 self.vy = 0.0;
                 self.x += self.vx * dt;
                 self.y = bottom;
+                self.airborne = false;
                 if max_x <= 0.0 {
                     self.x = 0.0;
                 } else if self.x <= 0.0 {
